@@ -9,8 +9,10 @@ final class CalendarMenuMeetingPayload: NSObject {
     let calendarOccurrence: CalendarOccurrenceReference
     let endDate: Date
     let autoStopSource: MeetingAutoStopSource?
+    let meetingURL: URL?
 
     init(event: UnifiedCalendarEvent) {
+        self.meetingURL = event.meetingURL
         self.event = event
         self.title = event.title
         self.calendarOccurrence = event.resolvedCalendarOccurrence
@@ -169,7 +171,10 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
 
     func updateMenuBarTitle() {
         let detail: String?
-        if let countdownOverride {
+        if controller.appState.isMeetingCallEnded {
+            // Visible even with the main window closed; the menu below has Stop.
+            detail = "Call ended?"
+        } else if let countdownOverride {
             detail = countdownOverride
         } else if controller.config.showNextMeetingInMenuBar {
             let now = Date()
@@ -280,6 +285,10 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
             menu.addItem(actionItem(
                 title: "Start Meeting Recording",
                 action: #selector(MuesliController.startMeetingRecordingFromMenuBar)
+            ))
+            menu.addItem(actionItem(
+                title: "Start In-Person Meeting",
+                action: #selector(MuesliController.startInPersonMeetingRecording)
             ))
         }
         menu.addItem(.separator())

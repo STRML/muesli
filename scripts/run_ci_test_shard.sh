@@ -110,6 +110,9 @@ case "${shard}" in
       BodhanBackendTests
       BodhanArtifactValidationTests
       BodhanLifecycleTests
+      MLXAsrDecodeGuardTests
+      MLXAsrModelStoreTests
+      MLXAsrLifecycleTests
       DictationBackendPreparationTests
       BufferedTranscriptionBackendIntegrationTests
       ContributionMilestoneTests
@@ -118,6 +121,23 @@ case "${shard}" in
       AutoTypeSetupGuideLayoutTests
       AutoTypeModelComparisonTests
       AutoTypeInputMethodInstallTests
+      UISnapshotTests
+      RecordingRetentionPlannerTests
+      RecordingRetentionSchemaTests
+      RecordingRetentionServiceTests
+      LiveRetentionRunTests
+      FolderClassificationCoordinatorTests
+      FolderClassificationLLMTests
+      FolderClassificationRulesTests
+      FolderClassificationStoreTests
+      LiveClassificationRunTests
+      CustomLLMModelCatalogTests
+      CustomLLMModelListControllerTests
+      SummaryBackendLockTests
+      LiveTranscriptParagraphsTests
+      LiveTabAutoSelectTests
+      RecordingIndicatorIconTests
+      NarrowLayoutTests
     )
     ;;
   dictation-transcription)
@@ -248,6 +268,15 @@ case "${shard}" in
       DictionarySuggestionPromptControllerTests
       Nemotron35ModelStoreTests
       NemotronWavLoaderTests
+      LiveSpeakerLabelSessionTests
+      LiveSpeakerLabelerTests
+      LiveSpeakerRealModelSmokeTests
+      LiveSpeakerResampleTests
+      LiveSpeakerSupportTests
+      SpeakerEmbeddingSmokeTests
+      SpeakerIdentityPipelineTests
+      SpeakerIdentityStoreTests
+      SpeakerVoiceprintMatcherTests
     )
     ;;
   meetings)
@@ -256,6 +285,8 @@ case "${shard}" in
       BufferedMeetingPartialEngineTests
       BufferedMicrophoneCaptureTests
       MeetingMicrophoneDeliveryTests
+      InPersonMeetingTests
+      InPersonLiveSpeakerTests
       StreamingMicRecorderBufferTests
       AudioAttributionServiceTests
       CameraActivityMonitorTests
@@ -293,6 +324,8 @@ case "${shard}" in
       MeetingContactIdentityTests
       MeetingContactResolverTests
       MeetingDetectorTests
+      MeetingCallEndDetectionTests
+      MeetingSignalLossAlertTests
       MeetingParticipantStoreTests
       MeetingProcessingStageTests
       MeetingRecordingWriterTests
@@ -304,6 +337,7 @@ case "${shard}" in
       MeetingRecordingTranscriberTests
       MeetingTranscriptHealthMonitorTests
       MeetingSessionDiagnosticsTests
+      MLXAsrChunkRunnerTests
       MeetingResumePolicyTests
       MeetingSessionRecoveryPolicyTests
       MeetingSessionTitleTests
@@ -315,6 +349,7 @@ case "${shard}" in
       CustomLLMHeaderPropagationTests
       CustomLLMRequestHeadersTests
       InstallerVolumeScanTests
+      EndpointURLCommandTests
       SettingsModelFieldTests
       MeetingSummaryClientTests
       MeetingPipelineStatusTests
@@ -353,6 +388,11 @@ case "${shard}" in
       SpeakerAttributionTests
       MeetingSummaryBackendTests
       MeetingResummarizationPolicyTests
+      LateSummaryPolicyTests
+      MeetingSummaryStageGateTests
+      ResumeAvailabilityPolicyTests
+      ResumeStartFailureStoreTests
+      ResumeWhileSummarizingControllerTests
       MeetingTemplateResolutionTests
       MeetingTemplatesDefaultFallbackTests
       RouteAwareMeetingMicRecorderTests
@@ -361,16 +401,33 @@ case "${shard}" in
       CalendarPermissionStateTests
       DisabledCalendarFilterTests
       GoogleCalendarTests
+      ActiveRecordingSidebarItemTests
+      SidebarMeetingEntryTests
+      DetectedCallMatcherTests
+      MeetingCallEndScenarioTests
+      BrowserAutomationPermissionTests
+      LiveCalendarEventActionsTests
       PlannedCalendarFolderTests
       CalendarMenuPresentationTests
       CalendarMenuActionTests
       CalendarInviteDocumentTests
       CalendarDocumentTitleResolverTests
       UpcomingMeetingsWindowTests
+      LiveStudioSummaryTests
+      MeetingVaultExporterTests
+      PrivateMeetingCLISyncTests
+      PrivateMeetingICloudRemovalTests
+      PrivateMeetingChatTests
+      PrivateMeetingExportTests
+      PrivateMeetingPolicyTests
+      PrivateMeetingsStoreTests
       MeetingTitleLayoutTests
       # Builds offscreen NSPanels; kept out of core's concurrent NSApp.windows
       # pointer-interaction suite.
       FloatingMeetingTranscriptTests
+      CallRosterParserTests
+      CallRosterNamingTests
+      CallRosterTrackerTests
     )
     ;;
   *)

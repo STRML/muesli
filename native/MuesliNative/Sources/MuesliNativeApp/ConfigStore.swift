@@ -40,6 +40,7 @@ final class ConfigStore: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
         migrateLegacyOpenRouterCredential(in: &config)
+        config.enforceSummaryBackendLock()
         let legacy = credentials(in: config)
         do {
             if let data = try credentialVault.read(ConfigCredentials.account) {
@@ -81,6 +82,7 @@ final class ConfigStore: @unchecked Sendable {
     private func saveOnQueue(_ config: AppConfig) -> Bool {
         ensureDirectory()
         var persistedConfig = config
+        persistedConfig.enforceSummaryBackendLock()
         migrateLegacyOpenRouterCredential(in: &persistedConfig)
         do {
             // Never write a new credential to plaintext after migration is introduced.
