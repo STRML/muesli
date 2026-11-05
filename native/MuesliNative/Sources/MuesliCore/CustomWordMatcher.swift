@@ -72,6 +72,13 @@ public struct CustomWord: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// The entry every fresh config starts with. It is not the user's work, so
+    /// the settings backup ignores it when deciding whether a dictionary holds
+    /// anything worth keeping.
+    public static let defaultWords: [CustomWord] = [
+        CustomWord(word: "muesli", replacement: "muesli"),
+    ]
+
     public var displayLabel: String {
         if kind == .vocabulary { return targetWord }
         if let replacement, !replacement.isEmpty {
