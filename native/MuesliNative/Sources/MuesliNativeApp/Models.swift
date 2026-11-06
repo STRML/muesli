@@ -2740,7 +2740,6 @@ struct AppConfig: Codable, Equatable {
     var timeTurnerExcludedDomains: [String] = []
     var enableScreenContext: Bool = false
     /// Opt-in for TelemetryDeck usage signals; off until the user turns it on in Settings.
-    var shareUsageAnalytics: Bool = false
     var enableDictationOCRContext: Bool = false
     var autoTypeSuggestionLength: AutoTypeSuggestionLength = .sentence
     var autoTypeFrequency: AutoTypeFrequency = .balanced
@@ -2975,7 +2974,6 @@ struct AppConfig: Codable, Equatable {
         case timeTurnerExcludedApps = "time_turner_excluded_apps"
         case timeTurnerExcludedDomains = "time_turner_excluded_domains"
         case enableScreenContext = "enable_screen_context"
-        case shareUsageAnalytics = "share_usage_analytics"
         case enableDictationOCRContext = "enable_dictation_ocr_context"
         case autoTypeSuggestionLength = "cotypist_suggestion_length"
         case autoTypeFrequency = "cotypist_frequency"
@@ -3354,7 +3352,6 @@ struct AppConfig: Codable, Equatable {
         timeTurnerExcludedApps = (try? c.decode(String.self, forKey: .timeTurnerExcludedApps)) ?? ""
         timeTurnerExcludedDomains = try Self.decodeExcludedDomains(from: c)
         enableScreenContext = (try? c.decode(Bool.self, forKey: .enableScreenContext)) ?? defaults.enableScreenContext
-        shareUsageAnalytics = (try? c.decode(Bool.self, forKey: .shareUsageAnalytics)) ?? defaults.shareUsageAnalytics
         enableDictationOCRContext = (try? c.decode(Bool.self, forKey: .enableDictationOCRContext)) ?? defaults.enableDictationOCRContext
         autoTypeSuggestionLength = (try? c.decode(AutoTypeSuggestionLength.self, forKey: .autoTypeSuggestionLength)) ?? defaults.autoTypeSuggestionLength
         autoTypeFrequency = (try? c.decode(AutoTypeFrequency.self, forKey: .autoTypeFrequency)) ?? defaults.autoTypeFrequency
