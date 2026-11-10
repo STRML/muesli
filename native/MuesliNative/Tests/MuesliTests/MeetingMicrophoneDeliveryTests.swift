@@ -508,6 +508,7 @@ struct MeetingMicrophoneDeliveryTests {
             StreamingMeetingMicRecorderAdapter(recorder: producer, kind: .systemDefaultStreaming))
         var config = Self.micDiarizationConfig
         config.enableLiveStreamingPartials = false
+        config.meetingRecordingSavePolicy = .always
         let coordinator = TranscriptionCoordinator()
         config.meetingSummaryBackend = MeetingSummaryBackendOption.customLLM.backend
         config.customLLMURL = ""
