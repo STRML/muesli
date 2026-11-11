@@ -1846,6 +1846,20 @@ actor TranscriptionCoordinator {
         backend: BackendOption? = nil,
         progress: @escaping @Sendable (Double) async -> Void = { _ in }
     ) async throws -> [TimedSpeakerSegment] {
+        do {
+            let segments = try await runRecordedAudioDiarization(at: url, progress: progress)
+            DiarizationOutcomeLog.shared.record(.applied(segments: segments.count, speakers: Set(segments.map(\.speakerId)).count))
+            return segments
+        } catch {
+            DiarizationOutcomeLog.shared.record(.failed(ContentPrivacy.shared.logDescription(error)))
+            throw error
+        }
+    }
+
+    private func runRecordedAudioDiarization(
+        at url: URL,
+        progress: @escaping @Sendable (Double) async -> Void
+    ) async throws -> [TimedSpeakerSegment] {
         try Task.checkCancellation()
         if backend == FluidCatalogModel.lite.option {
             return try await FluidCatalogRuntime.diarize(url, progress: progress)
@@ -1866,6 +1880,7 @@ actor TranscriptionCoordinator {
         if backend == FluidCatalogModel.lite.option { return try await diarizeRecordedAudio(at: url, backend: backend) }
         guard let diarizerManager, diarizerManager.isAvailable else {
             fputs("[muesli-native] diarization not available, skipping\n", stderr)
+            DiarizationOutcomeLog.shared.record(.notLoaded)
             return nil
         }
         fputs("[muesli-native] running speaker diarization on system audio...\n", stderr)
