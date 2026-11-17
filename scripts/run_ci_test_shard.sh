@@ -53,6 +53,7 @@ case "${shard}" in
       ICloudSyncCallbackDeadlineTests
       MuesliCLITests
       CapturesCLITests
+      DiarizeCLITests
       ChatGPTAuthTests
       ChatGPTResponsesTransportTests
       ChatGPTTokenStorageTests
