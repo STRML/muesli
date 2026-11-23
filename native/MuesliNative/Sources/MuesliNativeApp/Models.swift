@@ -2596,6 +2596,7 @@ struct AppConfig: Codable, Equatable {
     var customMeetingTemplates: [CustomMeetingTemplate] = []
     var customWords: [CustomWord] = CustomWord.defaultWords
     var shortcutUpgradeSuggestions: [ShortcutUpgradeSuggestion] = []
+    var customWordsClearedByUser: Bool = false
     var dictionarySuggestions: [DictionarySuggestion] = []
     var dismissedDictionarySuggestionKeys: [String] = []
     var retainLongDictationAudio = false
@@ -2833,6 +2834,7 @@ struct AppConfig: Codable, Equatable {
         case customMeetingTemplates = "custom_meeting_templates"
         case customWords = "custom_words"
         case shortcutUpgradeSuggestions = "shortcut_upgrade_suggestions"
+        case customWordsClearedByUser = "custom_words_cleared_by_user"
         case dictionarySuggestions = "dictionary_suggestions"
         case dismissedDictionarySuggestionKeys = "dismissed_dictionary_suggestion_keys"
         case retainLongDictationAudio = "retain_long_dictation_audio"
@@ -3168,6 +3170,7 @@ struct AppConfig: Codable, Equatable {
             shortcutUpgradeSuggestions = ShortcutUpgradeSuggestion.candidates(from: storedWords, words: customWords)
         }
         pruneShortcutUpgradeSuggestions()
+        customWordsClearedByUser = (try? c.decode(Bool.self, forKey: .customWordsClearedByUser)) ?? defaults.customWordsClearedByUser
         dictionarySuggestions = (try? c.decode([DictionarySuggestion].self, forKey: .dictionarySuggestions)) ?? defaults.dictionarySuggestions
         pruneConflictingVocabularySuggestions()
         dismissedDictionarySuggestionKeys = (try? c.decode([String].self, forKey: .dismissedDictionarySuggestionKeys)) ?? defaults.dismissedDictionarySuggestionKeys
