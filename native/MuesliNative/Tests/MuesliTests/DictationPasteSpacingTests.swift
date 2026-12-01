@@ -36,6 +36,7 @@ struct DictationPasteSpacingTests {
         ("(", "hello", "hello"), ("[", "hello", "hello"), ("/", "path", "path"),
         ("o", ", and more", ", and more"), ("o", ". Done", ". Done"),
         ("字", "你好", "你好"), ("o", "你好", "你好"), ("字", "hello", "hello"),
+        ("\"", "hello", "hello"), ("'", "hello", "hello"), ("`", "code", "code"), ("*", "bold", "bold"),
     ] as [(Character, String, String)])
     func leadingSpace(fixture: (Character, String, String)) async {
         #expect(await paste(fixture.1, dictation: true, preceding: fixture.0) == fixture.2)

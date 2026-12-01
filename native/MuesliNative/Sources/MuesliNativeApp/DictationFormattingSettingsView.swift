@@ -50,7 +50,7 @@ struct DictationFormattingSettingsView: View {
                                 control("Final period", id: "dictation_format_period_" + rule.bundleID,
                                     description: "Removing the final period keeps other punctuation.")
                                 control("Send", id: "dictation_format_return_" + rule.bundleID,
-                                    description: "Presses Return after pasting, so chat messages and prompts send at once.")
+                                    description: "Presses Return after pasted dictation, so chat messages and prompts send at once.")
                                 Button("Save as Template…") { templateToSave = rule }
                                     .disabled(rule.formatting.style == .unchanged)
                             }

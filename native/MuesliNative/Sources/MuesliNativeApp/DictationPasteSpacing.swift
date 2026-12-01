@@ -27,7 +27,7 @@ enum DictationPasteSpacing {
     }
 
     private static func joinsNextWord(_ character: Character) -> Bool {
-        "/\\@#$-_".contains(character) || character.unicodeScalars.allSatisfy {
+        "/\\@#$-_\"'`*".contains(character) || character.unicodeScalars.allSatisfy {
             $0.properties.generalCategory == .openPunctuation || $0.properties.generalCategory == .initialPunctuation
         }
     }

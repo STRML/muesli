@@ -303,7 +303,7 @@ extension MuesliController {
                 [.init(id: "off", label: "Off"), .init(id: "on", label: "Press Return")],
                 read: { $0.dictationAppFormattingRules.first { $0.bundleID == bundleID }?.formatting.pressReturnAfterPaste == true ? "on" : "off" },
                 discovery: discovery, unavailable: unavailable) { value in
-                    self.updateDictationFormatting(bundleID: bundleID) { $0.pressReturnAfterPaste = value == "on" }
+                    self.updateDictationReturn(bundleID: bundleID, pressesReturn: value == "on")
                 }
         }
 

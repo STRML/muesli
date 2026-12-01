@@ -94,6 +94,32 @@ struct DictationAppFormattingTests {
         #expect(events == (expectReturn ? ["paste", "return"] : ["paste"]))
     }
 
+    @Test("Return is skipped when another app takes focus before it fires")
+    @MainActor
+    func returnSkippedAfterFocusChange() async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("muesli-return-focus-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        var snapshots = 0
+        var pressed = false
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            PasteController.paste(
+                text: "ship it",
+                appendDictationSentenceSpace: true,
+                shouldPressReturnAfterPaste: { _ in true },
+                pasteboard: pasteboard,
+                targetApplicationProvider: {
+                    snapshots += 1
+                    return snapshots == 1 ? NSRunningApplication.current : nil
+                },
+                simulatePasteAction: { _ in true },
+                pressReturnAction: { pressed = true },
+                onClipboardSettled: { continuation.resume() }
+            )
+        }
+        #expect(snapshots == 2)
+        #expect(!pressed)
+    }
+
     #if DEBUG
     @MainActor
     private static let disabledTelemetry: Void = {
@@ -694,5 +720,12 @@ struct DictationAppFormattingTests {
         #expect(store.load().dictationAppFormattingRules.first?.formatting.pressReturnAfterPaste == true)
         try await controller.applySetting("dictation_format_return_private.app", value: "off")
         #expect(store.load().dictationAppFormattingRules.isEmpty)
+
+        // Return sits outside template style: toggling it keeps the chosen template.
+        controller.addDictationFormattingApp(bundleID: "private.app", name: "Private App")
+        try await controller.applySetting(definition.id, value: "lowercase_chat")
+        try await controller.applySetting("dictation_format_return_private.app", value: "on")
+        #expect(store.load().dictationAppFormattingRules.first?.templateID == "lowercase_chat")
+        #expect(definition.read(store.load()) == "lowercase_chat")
     }
 }

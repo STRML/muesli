@@ -203,8 +203,9 @@ enum DictationContextCapture {
     @MainActor
     static func precedingCharacter(in app: NSRunningApplication?) -> Character? {
         guard let app, AXIsProcessTrusted(),
-              let element = focusedUIElement(for: app, messagingTimeout: 0.1),
-              let range = selectedTextRange(element), range.location > 0 else { return nil }
+              let element = focusedUIElement(for: app, messagingTimeout: 0.1) else { return nil }
+        AXUIElementSetMessagingTimeout(element, 0.1)
+        guard let range = selectedTextRange(element), range.location > 0 else { return nil }
         var slice = CFRange(location: range.location - 1, length: 1)
         guard let axRange = AXValueCreate(.cfRange, &slice) else { return nil }
         var value: CFTypeRef?

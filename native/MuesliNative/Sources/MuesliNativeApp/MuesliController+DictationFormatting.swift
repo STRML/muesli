@@ -14,6 +14,17 @@ extension MuesliController {
         }
     }
 
+    /// Return is outside template style, so changing it keeps the app's template link.
+    func updateDictationReturn(bundleID: String, pressesReturn: Bool) {
+        updateConfig {
+            guard let index = $0.dictationAppFormattingRules.firstIndex(where: { $0.bundleID == bundleID }) else { return }
+            $0.dictationAppFormattingRules[index].formatting.pressReturnAfterPaste = pressesReturn
+            if $0.dictationAppFormattingRules[index].formatting == .unchanged {
+                $0.dictationAppFormattingRules.remove(at: index)
+            }
+        }
+    }
+
     func applyDictationFormattingTemplate(bundleID: String, templateID: String) {
         guard let template = (DictationFormattingTemplate.builtIns + config.dictationFormattingTemplates)
             .first(where: { $0.id == templateID }) else { return }

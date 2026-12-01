@@ -272,7 +272,12 @@ enum PasteController {
                 onPasteDispatched()
                 if shouldPressReturnAfterPaste(targetApplication) {
                     let pressReturn = pressReturnAction ?? { PasteController.pressReturn() }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + returnAfterPasteDelay) { pressReturn() }
+                    let targetProcess = targetApplication?.processIdentifier
+                    DispatchQueue.main.asyncAfter(deadline: .now() + returnAfterPasteDelay) {
+                        // Return is a global key event: send it only while the paste target still has focus.
+                        guard targetApplicationProvider()?.processIdentifier == targetProcess else { return }
+                        pressReturn()
+                    }
                 }
             } else {
                 settleFailedDispatch()
