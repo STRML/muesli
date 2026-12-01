@@ -450,6 +450,7 @@ struct SpeakerPickerPopover: View {
     @State private var scope: SpeakerPickerScope
     @State private var searchedPeople: [MeetingParticipantDraft] = []
     @State private var highlightedID: String?
+    @State private var keyboardScrollRequest = 0
     @FocusState private var isSearchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -720,13 +721,13 @@ struct SpeakerPickerPopover: View {
                         .padding(.vertical, 2)
                     }
                     .frame(maxHeight: 230)
-                    .onChange(of: highlightedID) { _, id in
-                        guard let id else { return }
+                    .onChange(of: keyboardScrollRequest) { _, _ in
+                        guard let id = highlightedID else { return }
                         if reduceMotion {
-                            proxy.scrollTo(id, anchor: .center)
+                            proxy.scrollTo(id)
                         } else {
                             withAnimation(MuesliMotion.feedback) {
-                                proxy.scrollTo(id, anchor: .center)
+                                proxy.scrollTo(id)
                             }
                         }
                     }
@@ -802,10 +803,12 @@ struct SpeakerPickerPopover: View {
         guard let currentID = highlightedID,
               let currentIndex = items.firstIndex(where: { $0.id == currentID }) else {
             highlightedID = offset >= 0 ? items.first?.id : items.last?.id
+            keyboardScrollRequest += 1
             return
         }
         let nextIndex = (currentIndex + offset + items.count) % items.count
         highlightedID = items[nextIndex].id
+        keyboardScrollRequest += 1
     }
 
     private func submitHighlighted(in output: SpeakerPickerFilter.Output) {
