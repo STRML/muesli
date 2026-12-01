@@ -426,6 +426,25 @@ struct SettingsView: View {
         appState.activeFeatureTourTarget
     }
 
+    private var isConfirmingDataDestruction: Binding<Bool> {
+        Binding(
+            get: { pendingDataDestruction != nil },
+            set: { if !$0 { pendingDataDestruction = nil } }
+        )
+    }
+
+    private func confirmPendingDataDestruction() {
+        switch pendingDataDestruction {
+        case .dictations:
+            controller.clearDictationHistory()
+        case .meetings:
+            controller.clearMeetingHistory()
+        case nil:
+            break
+        }
+        pendingDataDestruction = nil
+    }
+
     var body: some View {
         // Geometry, hover and permission updates reuse the same catalog.
         settingsContent.environment(\.muesliSettingDefinitions, presentationCatalog.definitions(for: controller))
@@ -624,24 +643,13 @@ struct SettingsView: View {
             }
             .alert(
                 pendingDataDestruction?.title ?? "Confirm Destructive Action",
-                isPresented: Binding(
-                    get: { pendingDataDestruction != nil },
-                    set: { if !$0 { pendingDataDestruction = nil } }
-                )
+                isPresented: isConfirmingDataDestruction
             ) {
                 Button("Cancel", role: .cancel) {
                     pendingDataDestruction = nil
                 }
                 Button(pendingDataDestruction?.confirmLabel ?? "Delete", role: .destructive) {
-                    switch pendingDataDestruction {
-                    case .dictations:
-                        controller.clearDictationHistory()
-                    case .meetings:
-                        controller.clearMeetingHistory()
-                    case nil:
-                        break
-                    }
-                    pendingDataDestruction = nil
+                    confirmPendingDataDestruction()
                 }
             } message: {
                 Text(pendingDataDestruction?.message ?? "")
