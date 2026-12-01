@@ -459,255 +459,274 @@ struct SettingsView: View {
 
     private var settingsContent: some View {
         ScrollViewReader { scrollProxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: MuesliTheme.spacing24) {
-                    let headerLayout = stacksSettingsControls
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: MuesliTheme.spacing12))
-                        : AnyLayout(HStackLayout(alignment: .center, spacing: MuesliTheme.spacing16))
+            settingsPresentations(
+                settingsObservers(
+                    settingsLifecycle(settingsScrollView(scrollProxy: scrollProxy), scrollProxy: scrollProxy)
+                )
+            )
+        }
+    }
 
-                    headerLayout {
-                        Text("Settings")
-                            .font(MuesliTheme.title1())
-                            .foregroundStyle(MuesliTheme.textPrimary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+    private func settingsScrollView(scrollProxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: MuesliTheme.spacing24) {
+                let headerLayout = stacksSettingsControls
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: MuesliTheme.spacing12))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: MuesliTheme.spacing16))
 
-                        SettingsSearchBar(
-                            query: $searchQuery,
-                            isFocused: $isSearchFocused,
-                            hasResults: !searchResults.isEmpty,
-                            onMoveHighlight: { delta in
-                                moveSearchHighlight(by: delta, scrollProxy: scrollProxy)
-                            },
-                            onSubmit: {
-                                jumpToHighlightedSearchResult(using: scrollProxy)
-                            },
-                            onClear: {
-                                clearSettingsSearch(unfocus: true)
-                            }
-                        )
-                        .frame(maxWidth: stacksSettingsControls ? .infinity : 260)
-                    }
+                headerLayout {
+                    Text("Settings")
+                        .font(MuesliTheme.title1())
+                        .foregroundStyle(MuesliTheme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                    settingsPanePicker
-
-                    if isSearchingSettings {
-                        SettingsSearchResultsView(
-                            query: trimmedSearchQuery,
-                            results: searchResults,
-                            highlightedIndex: clampedSearchHighlightIndex(for: searchResults),
-                            stacksControls: stacksSettingsControls,
-                            onSelect: { entry in
-                                selectSearchResult(entry, using: scrollProxy)
-                            },
-                            onClear: {
-                                clearSettingsSearch(unfocus: true)
-                            }
-                        )
-                    } else {
-                        paneContent
-                    }
+                    SettingsSearchBar(
+                        query: $searchQuery,
+                        isFocused: $isSearchFocused,
+                        hasResults: !searchResults.isEmpty,
+                        onMoveHighlight: { delta in
+                            moveSearchHighlight(by: delta, scrollProxy: scrollProxy)
+                        },
+                        onSubmit: {
+                            jumpToHighlightedSearchResult(using: scrollProxy)
+                        },
+                        onClear: {
+                            clearSettingsSearch(unfocus: true)
+                        }
+                    )
+                    .frame(maxWidth: stacksSettingsControls ? .infinity : 260)
                 }
-                .background {
-                    // One page-level breakpoint; individual rows do not measure themselves.
-                    GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { updateSettingsControlStacking(contentWidth: proxy.size.width) }
-                            .onChange(of: proxy.size.width) { _, width in
-                                updateSettingsControlStacking(contentWidth: width)
-                            }
-                    }
+
+                settingsPanePicker
+
+                if isSearchingSettings {
+                    SettingsSearchResultsView(
+                        query: trimmedSearchQuery,
+                        results: searchResults,
+                        highlightedIndex: clampedSearchHighlightIndex(for: searchResults),
+                        stacksControls: stacksSettingsControls,
+                        onSelect: { entry in
+                            selectSearchResult(entry, using: scrollProxy)
+                        },
+                        onClear: {
+                            clearSettingsSearch(unfocus: true)
+                        }
+                    )
+                } else {
+                    paneContent
                 }
-                .environment(\.settingsStacksControls, stacksSettingsControls)
-                .padding(.horizontal, MuesliTheme.spacing32)
-            .padding(.top, MuesliTheme.pageTop)
-            .padding(.bottom, MuesliTheme.spacing32)
             }
-            .background(MuesliTheme.backgroundBase)
-            .onAppear {
-                if appState.focusSettingsSearchField {
-                    appState.focusSettingsSearchField = false
-                    Task { @MainActor in
-                        isSearchFocused = true
-                    }
+            .background {
+                // One page-level breakpoint; individual rows do not measure themselves.
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { updateSettingsControlStacking(contentWidth: proxy.size.width) }
+                        .onChange(of: proxy.size.width) { _, width in
+                            updateSettingsControlStacking(contentWidth: width)
+                        }
                 }
+            }
+            .environment(\.settingsStacksControls, stacksSettingsControls)
+            .padding(.horizontal, MuesliTheme.spacing32)
+        .padding(.top, MuesliTheme.pageTop)
+        .padding(.bottom, MuesliTheme.spacing32)
+        }
+        .background(MuesliTheme.backgroundBase)
+    }
+
+    private func settingsLifecycle<Content: View>(_ content: Content, scrollProxy: ScrollViewProxy) -> some View {
+        content
+        .onAppear {
+            if appState.focusSettingsSearchField {
+                appState.focusSettingsSearchField = false
+                Task { @MainActor in
+                    isSearchFocused = true
+                }
+            }
+            refreshDownloadedModelOptions(force: true)
+            refreshAudioInputDevices()
+            startPermissionMonitoring()
+            if appState.selectedMeetingSummaryBackend == .openRouter {
+                loadOpenRouterFreeModelsIfNeeded()
+            }
+            if appState.dictationProvider == .openRouter,
+               controller.hostedDictationModelVisibility.shows(.openRouter) {
+                loadOpenRouterTranscriptionModelsIfNeeded()
+            }
+        }
+        .onDisappear {
+            SoundController.stopMaraudersMapClip()
+            isPreviewingClip = false
+            audioInputDeviceRefreshTask?.cancel()
+            audioInputDeviceRefreshTask = nil
+            searchNavigationTask?.cancel()
+            searchNavigationTask = nil
+            searchHighlightTask?.cancel()
+            searchHighlightTask = nil
+            stopPermissionMonitoring()
+        }
+        .onChange(of: searchQuery) { _, _ in
+            highlightedSearchResultIndex = 0
+        }
+        .onChange(of: appState.focusSettingsSearchField) { _, shouldFocus in
+            guard shouldFocus else { return }
+            appState.focusSettingsSearchField = false
+            isSearchFocused = true
+        }
+        .onChange(of: appState.selectedTab) { _, tab in
+            if tab != .settings { appState.requestsPermissionsSettings = false }
+            if tab == .settings {
+                selectedPane = appState.selectedSettingsPane
                 refreshDownloadedModelOptions(force: true)
                 refreshAudioInputDevices()
-                startPermissionMonitoring()
-                if appState.selectedMeetingSummaryBackend == .openRouter {
-                    loadOpenRouterFreeModelsIfNeeded()
-                }
-                if appState.dictationProvider == .openRouter,
-                   controller.hostedDictationModelVisibility.shows(.openRouter) {
-                    loadOpenRouterTranscriptionModelsIfNeeded()
-                }
+                refreshPermissionStatuses(for: .settingsSelected)
             }
-            .onDisappear {
-                SoundController.stopMaraudersMapClip()
-                isPreviewingClip = false
-                audioInputDeviceRefreshTask?.cancel()
-                audioInputDeviceRefreshTask = nil
-                searchNavigationTask?.cancel()
-                searchNavigationTask = nil
-                searchHighlightTask?.cancel()
-                searchHighlightTask = nil
-                stopPermissionMonitoring()
+        }
+        .onChange(of: appState.selectedSettingsPane) { _, pane in
+            selectedPane = pane
+        }
+        .onChange(of: selectedPane) { _, pane in
+            if pane != .general { appState.requestsPermissionsSettings = false }
+            if isSearchingSettings {
+                clearSettingsSearch(unfocus: false)
             }
-            .onChange(of: searchQuery) { _, _ in
-                highlightedSearchResultIndex = 0
+            highlightedSearchTargetID = nil
+            appState.selectedSettingsPane = pane
+            calendarPermission.refresh()
+            if pane == .dictation || pane == .meetings {
+                loadCachedAudioInputDevices()
             }
-            .onChange(of: appState.focusSettingsSearchField) { _, shouldFocus in
-                guard shouldFocus else { return }
-                appState.focusSettingsSearchField = false
-                isSearchFocused = true
+        }
+        .onChange(of: activeFeatureTourTarget) { _, target in
+            if target != nil, isSearchingSettings {
+                clearSettingsSearch(unfocus: true)
             }
-            .onChange(of: appState.selectedTab) { _, tab in
-                if tab != .settings { appState.requestsPermissionsSettings = false }
-                if tab == .settings {
-                    selectedPane = appState.selectedSettingsPane
-                    refreshDownloadedModelOptions(force: true)
-                    refreshAudioInputDevices()
-                    refreshPermissionStatuses(for: .settingsSelected)
-                }
+        }
+        .task(id: appState.requestsPermissionsSettings && selectedPane == .general && appState.selectedTab == .settings) {
+            guard appState.requestsPermissionsSettings, selectedPane == .general,
+                  appState.selectedTab == .settings else { return }
+            if isSearchingSettings {
+                clearSettingsSearch(unfocus: true)
             }
-            .onChange(of: appState.selectedSettingsPane) { _, pane in
-                selectedPane = pane
+            await Task.yield()
+            guard !Task.isCancelled, selectedPane == .general,
+                  appState.selectedTab == .settings else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { scrollProxy.scrollTo("settings.permissions", anchor: .top) }
+            appState.requestsPermissionsSettings = false
+        }
+        .task(id: SettingsTourScrollRequest(target: activeFeatureTourTarget, pane: selectedPane)) {
+            let request = SettingsTourScrollRequest(target: activeFeatureTourTarget, pane: selectedPane)
+            // Give the destination pane one layout pass. Cancellation prevents an old
+            // step from scrolling a newer pane after rapid Next/Back navigation.
+            await Task.yield()
+            guard !Task.isCancelled, let target = request.scrollTarget else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollProxy.scrollTo(target.rawValue, anchor: .center)
             }
-            .onChange(of: selectedPane) { _, pane in
-                if pane != .general { appState.requestsPermissionsSettings = false }
-                if isSearchingSettings {
-                    clearSettingsSearch(unfocus: false)
-                }
-                highlightedSearchTargetID = nil
-                appState.selectedSettingsPane = pane
-                calendarPermission.refresh()
-                if pane == .dictation || pane == .meetings {
-                    loadCachedAudioInputDevices()
-                }
-            }
-            .onChange(of: activeFeatureTourTarget) { _, target in
-                if target != nil, isSearchingSettings {
-                    clearSettingsSearch(unfocus: true)
-                }
-            }
-            .task(id: appState.requestsPermissionsSettings && selectedPane == .general && appState.selectedTab == .settings) {
-                guard appState.requestsPermissionsSettings, selectedPane == .general,
-                      appState.selectedTab == .settings else { return }
-                if isSearchingSettings {
-                    clearSettingsSearch(unfocus: true)
-                }
-                await Task.yield()
-                guard !Task.isCancelled, selectedPane == .general,
-                      appState.selectedTab == .settings else { return }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { scrollProxy.scrollTo("settings.permissions", anchor: .top) }
-                appState.requestsPermissionsSettings = false
-            }
-            .task(id: SettingsTourScrollRequest(target: activeFeatureTourTarget, pane: selectedPane)) {
-                let request = SettingsTourScrollRequest(target: activeFeatureTourTarget, pane: selectedPane)
-                // Give the destination pane one layout pass. Cancellation prevents an old
-                // step from scrolling a newer pane after rapid Next/Back navigation.
-                await Task.yield()
-                guard !Task.isCancelled, let target = request.scrollTarget else { return }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollProxy.scrollTo(target.rawValue, anchor: .center)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                guard appState.selectedTab == .settings else { return }
-                refreshAudioInputDevices()
-                refreshPermissionStatuses(for: .appActivated)
-                if selectedPane == .meetings {
-                    if appState.selectedMeetingSummaryBackend == .claudeCode {
-                        Task { await refreshClaudeCodeAuthStatus() }
-                    }
-                }
-                if selectedPane == .general || selectedPane == .meetings {
-                    refreshCalendarSources(reconcileAccess: true)
-                }
-            }
-            .onChange(of: appState.selectedBackend) { _, _ in
-                refreshDownloadedModelOptions()
-            }
-            .onChange(of: appState.selectedMeetingTranscriptionBackend) { _, _ in
-                refreshDownloadedModelOptions()
-            }
-            .onChange(of: appState.selectedMeetingSummaryBackend) { _, backend in
-                if backend == .openRouter {
-                    loadOpenRouterFreeModelsIfNeeded()
-                } else if backend == .claudeCode {
+        }
+    }
+
+    private func settingsObservers<Content: View>(_ content: Content) -> some View {
+        content
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard appState.selectedTab == .settings else { return }
+            refreshAudioInputDevices()
+            refreshPermissionStatuses(for: .appActivated)
+            if selectedPane == .meetings {
+                if appState.selectedMeetingSummaryBackend == .claudeCode {
                     Task { await refreshClaudeCodeAuthStatus() }
                 }
             }
-            .alert(
-                pendingDataDestruction?.title ?? "Confirm Destructive Action",
-                isPresented: isConfirmingDataDestruction
-            ) {
-                Button("Cancel", role: .cancel) {
-                    pendingDataDestruction = nil
-                }
-                Button(pendingDataDestruction?.confirmLabel ?? "Delete", role: .destructive) {
-                    confirmPendingDataDestruction()
-                }
-            } message: {
-                Text(pendingDataDestruction?.message ?? "")
-            }
-            .alert(
-                "Enable Accessibility?",
-                isPresented: $isShowingDictionaryAccessibilityPrompt
-            ) {
-                Button("Cancel", role: .cancel) {
-                    controller.cancelDictionaryCorrectionAccessibilityEnableRequest()
-                }
-                Button("Enable") {
-                    controller.requestDictionaryCorrectionAccessibilityEnable()
-                }
-            } message: {
-                Text("Dictionary suggestions briefly read focused app text via Accessibility after dictation. Grant access, then relaunch muesli to turn suggestions on.")
-            }
-            .alert("Reconnect iCloud sync?", isPresented: $isShowingICloudSyncReconnectConfirmation) {
-                Button("Cancel", role: .cancel) {}
-                Button("Reconnect") {
-                    controller.reconnectICloudSyncToCurrentAccount()
-                }
-            } message: {
-                Text("Reconnect with this iCloud account. Local history and audio stay on this Mac.")
-            }
-            .alert("Reset iCloud sync?", isPresented: $isShowingICloudSyncResetConfirmation) {
-                Button("Cancel", role: .cancel) {}
-                Button("Reset sync", role: .destructive) {
-                    controller.resetICloudSync()
-                }
-            } message: {
-                Text("Clear this Mac's sync connection and set it up again. Local history, audio, and CloudKit data won't be deleted.")
-            }
-            .sheet(isPresented: $isShowingIPhoneBridgeQRCode, onDismiss: {
-                controller.cancelIPhoneBridgeDeviceDiscovery()
-            }) {
-                IPhoneBridgeQRCodeSheet(
-                    deepLinkURL: IPhoneBridgeLinks.iOSSyncDeepLinkURL,
-                    installURL: IPhoneBridgeLinks.installURL,
-                    isWaitingForDevice: appState.iCloudBridgeCompanionDiscoveryState == .waiting
-                )
-            }
-            .onChange(of: syncQRCodePresentationPhase) { _, phase in
-                guard phase == .dismiss else { return }
-                isShowingIPhoneBridgeQRCode = false
-            }
-            .sheet(isPresented: $isCleanupPromptManagerPresented) {
-                TranscriptCleanupPromptsManagerView(
-                    appState: appState,
-                    controller: controller,
-                    onClose: { isCleanupPromptManagerPresented = false }
-                )
-            }
-            .sheet(isPresented: $isSpeakerProfilesSheetPresented) {
-                SpeakerProfilesView(controller: controller)
+            if selectedPane == .general || selectedPane == .meetings {
+                refreshCalendarSources(reconcileAccess: true)
             }
         }
+        .onChange(of: appState.selectedBackend) { _, _ in
+            refreshDownloadedModelOptions()
+        }
+        .onChange(of: appState.selectedMeetingTranscriptionBackend) { _, _ in
+            refreshDownloadedModelOptions()
+        }
+        .onChange(of: appState.selectedMeetingSummaryBackend) { _, backend in
+            if backend == .openRouter {
+                loadOpenRouterFreeModelsIfNeeded()
+            } else if backend == .claudeCode {
+                Task { await refreshClaudeCodeAuthStatus() }
+            }
+        }
+    }
 
+    private func settingsPresentations<Content: View>(_ content: Content) -> some View {
+        content
+        .alert(
+            pendingDataDestruction?.title ?? "Confirm Destructive Action",
+            isPresented: isConfirmingDataDestruction
+        ) {
+            Button("Cancel", role: .cancel) {
+                pendingDataDestruction = nil
+            }
+            Button(pendingDataDestruction?.confirmLabel ?? "Delete", role: .destructive) {
+                confirmPendingDataDestruction()
+            }
+        } message: {
+            Text(pendingDataDestruction?.message ?? "")
+        }
+        .alert(
+            "Enable Accessibility?",
+            isPresented: $isShowingDictionaryAccessibilityPrompt
+        ) {
+            Button("Cancel", role: .cancel) {
+                controller.cancelDictionaryCorrectionAccessibilityEnableRequest()
+            }
+            Button("Enable") {
+                controller.requestDictionaryCorrectionAccessibilityEnable()
+            }
+        } message: {
+            Text("Dictionary suggestions briefly read focused app text via Accessibility after dictation. Grant access, then relaunch muesli to turn suggestions on.")
+        }
+        .alert("Reconnect iCloud sync?", isPresented: $isShowingICloudSyncReconnectConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reconnect") {
+                controller.reconnectICloudSyncToCurrentAccount()
+            }
+        } message: {
+            Text("Reconnect with this iCloud account. Local history and audio stay on this Mac.")
+        }
+        .alert("Reset iCloud sync?", isPresented: $isShowingICloudSyncResetConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset sync", role: .destructive) {
+                controller.resetICloudSync()
+            }
+        } message: {
+            Text("Clear this Mac's sync connection and set it up again. Local history, audio, and CloudKit data won't be deleted.")
+        }
+        .sheet(isPresented: $isShowingIPhoneBridgeQRCode, onDismiss: {
+            controller.cancelIPhoneBridgeDeviceDiscovery()
+        }) {
+            IPhoneBridgeQRCodeSheet(
+                deepLinkURL: IPhoneBridgeLinks.iOSSyncDeepLinkURL,
+                installURL: IPhoneBridgeLinks.installURL,
+                isWaitingForDevice: appState.iCloudBridgeCompanionDiscoveryState == .waiting
+            )
+        }
+        .onChange(of: syncQRCodePresentationPhase) { _, phase in
+            guard phase == .dismiss else { return }
+            isShowingIPhoneBridgeQRCode = false
+        }
+        .sheet(isPresented: $isCleanupPromptManagerPresented) {
+            TranscriptCleanupPromptsManagerView(
+                appState: appState,
+                controller: controller,
+                onClose: { isCleanupPromptManagerPresented = false }
+            )
+        }
+        .sheet(isPresented: $isSpeakerProfilesSheetPresented) {
+            SpeakerProfilesView(controller: controller)
+        }
     }
 
     private func updateSettingsControlStacking(contentWidth: CGFloat) {
