@@ -55,7 +55,8 @@ struct MLXAsrChunkRunnerTests {
 
     @Test("Engine artifacts that the model emits on near-silence are removed and the chunk counts as empty")
     func hallucinatedNearSilenceFiltered() async throws {
-        for artifact in ["[BLANK_AUDIO]", "  [ Silence ]  ", "<|endoftext|>", "(foreign language)"] {
+        // Decoder controls such as <|endoftext|> are the runtime's to drop (MLXAsrDecodeResult.text).
+        for artifact in ["[BLANK_AUDIO]", "  [ Silence ]  ", "(foreign language)"] {
             let rig = Rig { _, _ in StubMLXAsrRuntime.text(artifact) }
             let runner = rig.runner()
             let result = try await runner.transcribeChunk(samples: audio(seconds: 3))
