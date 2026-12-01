@@ -206,7 +206,9 @@ enum DictationContextCapture {
               let element = focusedUIElement(for: app, messagingTimeout: 0.1) else { return nil }
         AXUIElementSetMessagingTimeout(element, 0.1)
         guard let range = selectedTextRange(element), range.location > 0 else { return nil }
-        var slice = CFRange(location: range.location - 1, length: 1)
+        // AX ranges count UTF-16 units: read two so an emoji before the cursor arrives whole.
+        let units = min(2, range.location)
+        var slice = CFRange(location: range.location - units, length: units)
         guard let axRange = AXValueCreate(.cfRange, &slice) else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(
