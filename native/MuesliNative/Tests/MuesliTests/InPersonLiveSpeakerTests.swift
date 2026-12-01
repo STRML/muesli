@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import MuesliCore
 import Testing
 @testable import MuesliNativeApp
@@ -46,6 +47,29 @@ struct InPersonLiveSpeakerTests {
     private func retainedSampleCount(_ urls: (URL?, URL?, URL?, URL?)) throws -> Int {
         defer { for url in [urls.0, urls.1, urls.2, urls.3].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) } }
         return (try Data(contentsOf: try #require(urls.2)).count - 44) / 2
+    }
+
+    // MARK: Callback storage
+
+    @Test("reading the live callbacks thousands of times does not deepen the call stack (2026-12-01 SIGBUS)")
+    func callbackReadsDoNotNestThunks() throws {
+        let (session, _) = meeting()
+        let depths = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        let record: @Sendable () -> Void = { depths.withLock { $0.append(Thread.callStackSymbols.count) } }
+        session.onLiveSpeakerCoverageAdvanced = { _ in record() }
+        session.onLiveSpeakerStatusChanged = { _ in record() }
+        session.onCaptureQuiesced = { record() }
+        for _ in 0..<5_000 {
+            _ = session.onLiveSpeakerCoverageAdvanced
+            _ = session.onLiveSpeakerStatusChanged
+            _ = session.onCaptureQuiesced
+        }
+        session.onLiveSpeakerCoverageAdvanced?(1)
+        session.onLiveSpeakerStatusChanged?(.running)
+        session.onCaptureQuiesced?()
+        let recorded = depths.withLock { $0 }
+        #expect(recorded.count == 3)
+        #expect(recorded.allSatisfy { $0 < 200 }, "stack depths: \(recorded)")
     }
 
     // MARK: Which meetings get a session
