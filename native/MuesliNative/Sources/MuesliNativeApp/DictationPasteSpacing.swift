@@ -16,6 +16,22 @@ enum DictationPasteSpacing {
         return " "
     }
 
+    /// A space before dictated text that starts a new word right after a word,
+    /// number or sentence end at the cursor. Unknown context adds nothing.
+    static func leadingSeparator(before text: String, preceding: Character?) -> String {
+        guard let preceding, let first = text.first,
+              first.isLetter || first.isNumber,
+              !preceding.isWhitespace, !joinsNextWord(preceding),
+              !matches(unspacedScript, preceding), !matches(unspacedScript, first) else { return "" }
+        return " "
+    }
+
+    private static func joinsNextWord(_ character: Character) -> Bool {
+        "/\\@#$-_\"'`*".contains(character) || character.unicodeScalars.allSatisfy {
+            $0.properties.generalCategory == .openPunctuation || $0.properties.generalCategory == .initialPunctuation
+        }
+    }
+
     private static func isClosingPunctuation(_ character: Character) -> Bool {
         character == "\"" || character == "'" || character.unicodeScalars.allSatisfy {
             $0.properties.generalCategory == .closePunctuation || $0.properties.generalCategory == .finalPunctuation

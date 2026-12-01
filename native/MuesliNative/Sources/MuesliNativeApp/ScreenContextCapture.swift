@@ -223,6 +223,25 @@ enum DictationContextCapture {
         return str
     }
 
+    /// The single character before the insertion point, from the cursor-aware
+    /// Accessibility read only. A field without a selected range answers nil.
+    @MainActor
+    static func precedingCharacter(in app: NSRunningApplication?) -> Character? {
+        guard let app, AXIsProcessTrusted(),
+              let element = focusedUIElement(for: app, messagingTimeout: 0.1) else { return nil }
+        AXUIElementSetMessagingTimeout(element, 0.1)
+        guard let range = selectedTextRange(element), range.location > 0 else { return nil }
+        // AX ranges count UTF-16 units: read two so an emoji before the cursor arrives whole.
+        let units = min(2, range.location)
+        var slice = CFRange(location: range.location - units, length: units)
+        guard let axRange = AXValueCreate(.cfRange, &slice) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element, kAXStringForRangeParameterizedAttribute as CFString, axRange, &value
+        ) == .success else { return nil }
+        return (value as? String)?.last
+    }
+
     static func selectedTextRange(_ element: AXUIElement) -> CFRange? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(

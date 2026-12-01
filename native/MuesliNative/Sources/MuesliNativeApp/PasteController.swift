@@ -29,6 +29,8 @@ enum PasteController {
     /// How long to wait after simulating Cmd+V before restoring the clipboard.
     /// The receiving app must have consumed the paste data within this window.
     private static let clipboardRestoreDelay: TimeInterval = 0.5
+    /// Return must reach the field after the pasted text, well inside the restore window.
+    private static let returnAfterPasteDelay: TimeInterval = 0.15
     /// Accessibility calls cross a process boundary and can block their caller while
     /// the target app is busy. Keep both each request and the full menu walk bounded;
     /// an unavailable command falls back to leaving Quill output on the clipboard.
@@ -142,6 +144,8 @@ enum PasteController {
     static func paste(
         text: String,
         appendDictationSentenceSpace: Bool = false,
+        precedingCharacterProvider: @escaping @MainActor (NSRunningApplication?) -> Character? = { _ in nil },
+        shouldPressReturnAfterPaste: @escaping @MainActor (NSRunningApplication?) -> Bool = { _ in false },
         prepareTextForTarget: @escaping @MainActor (String, NSRunningApplication?) -> String = { text, _ in text },
         onTextPrepared: @escaping @MainActor (String) -> Void = { _ in },
         pasteboard: NSPasteboard = .general,
@@ -156,6 +160,7 @@ enum PasteController {
             PasteController.performTargetPasteCommand(in: $0)
         },
         simulatePasteAction: (@MainActor (PasteShortcut) -> Bool)? = nil,
+        pressReturnAction: (@MainActor () -> Void)? = nil,
         stageTextAction: (@MainActor (NSPasteboard, String) -> Bool)? = nil,
         onPasteDispatched: @escaping @MainActor () -> Void = {},
         onPasteFinished: @escaping @MainActor (NSRunningApplication?) -> Void = { _ in },
@@ -209,7 +214,11 @@ enum PasteController {
             // Apply output preferences to the actual recipient, after model/dictionary
             // processing and before spacing. Never overwrite a newer clipboard owner.
             let formattedText = prepareTextForTarget(text, targetApplication)
-            if formattedText != text {
+            let leadingSeparator = appendDictationSentenceSpace
+                ? DictationPasteSpacing.leadingSeparator(
+                    before: formattedText, preceding: precedingCharacterProvider(targetApplication))
+                : ""
+            if formattedText != text || !leadingSeparator.isEmpty {
                 guard transaction.canDispatch else {
                     onLifecycleEvent(.clipboardOwnershipLost)
                     settleFailedDispatch()
@@ -218,7 +227,7 @@ enum PasteController {
                 let separator = DictationPasteSpacing.trailingSeparator(after: formattedText)
                 let originalSeparator = DictationPasteSpacing.trailingSeparator(after: text)
                 let formattedPaste = appendDictationSentenceSpace
-                    ? formattedText + (separator.isEmpty ? originalSeparator : separator)
+                    ? leadingSeparator + formattedText + (separator.isEmpty ? originalSeparator : separator)
                     : formattedText
                 guard transaction.stage(formattedPaste, write: stageText) else {
                     onLifecycleEvent(.clipboardStageFailed)
@@ -261,6 +270,15 @@ enum PasteController {
             onLifecycleEvent(didDispatchPaste ? .pasteDispatched : .pasteDispatchFailed)
             if didDispatchPaste {
                 onPasteDispatched()
+                if shouldPressReturnAfterPaste(targetApplication) {
+                    let pressReturn = pressReturnAction ?? { PasteController.pressReturn() }
+                    let targetProcess = targetApplication?.processIdentifier
+                    DispatchQueue.main.asyncAfter(deadline: .now() + returnAfterPasteDelay) {
+                        // Return is a global key event: send it only while the paste target still has focus.
+                        guard targetApplicationProvider()?.processIdentifier == targetProcess else { return }
+                        pressReturn()
+                    }
+                }
             } else {
                 settleFailedDispatch()
                 return
@@ -277,6 +295,11 @@ enum PasteController {
 
             onPasteFinished(didDispatchPaste ? targetApplication : nil)
         }
+    }
+
+    static func pressReturn() {
+        guard let source = CGEventSource(stateID: .combinedSessionState) else { return }
+        postPhysicalKey(source: source, keyCode: 36, flags: [])
     }
 
     /// Type text directly via CGEvent keyboard simulation without touching the clipboard.

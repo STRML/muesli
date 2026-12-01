@@ -55,6 +55,79 @@ struct DictationAppFormattingTests {
         return try #require(board, "These tests require a macOS login session with a working pasteboard.")
     }
 
+    @Test("Return after paste is off by default and old saved rules decode without it")
+    func returnDefaultsOff() throws {
+        #expect(!DictationAppFormatting().pressReturnAfterPaste)
+        let saved = #"{"bundleID":"a.app","appName":"A","formatting":{"letterCase":"lowercase"}}"#
+        let rule = try JSONDecoder().decode(DictationAppFormattingRule.self, from: Data(saved.utf8))
+        #expect(rule.formatting.letterCase == .lowercase)
+        #expect(!rule.formatting.pressReturnAfterPaste)
+        #expect(!DictationAppFormattingRule.pressesReturn(bundleID: "a.app", rules: [rule]))
+    }
+
+    @Test("Return after paste matches only its exact app, and alone keeps the rule active")
+    func returnMatching() {
+        let rules = [DictationAppFormattingRule(bundleID: "com.tinyspeck.slackmacgap", appName: "Slack",
+            formatting: .init(pressReturnAfterPaste: true))]
+        #expect(DictationAppFormattingRule.pressesReturn(bundleID: "com.tinyspeck.slackmacgap", rules: rules))
+        for id in [nil, "com.apple.mail", "com.tinyspeck.slackmacgap.fake"] {
+            #expect(!DictationAppFormattingRule.pressesReturn(bundleID: id, rules: rules))
+        }
+        #expect(DictationAppFormattingRule.activeRules(rules).count == 1)
+        #expect(DictationAppFormattingRule.shouldBufferStreaming(bundleID: "com.tinyspeck.slackmacgap", rules: rules))
+        #expect(DictationAppFormattingRule.apply("Hi.", bundleID: "com.tinyspeck.slackmacgap", rules: rules) == "Hi.")
+    }
+
+    @Test("Return follows a dispatched paste for the snapshotted app only", arguments: [
+        (true, true, true), (false, true, false), (true, false, false),
+    ])
+    @MainActor
+    func returnAfterDispatch(fixture: (Bool, Bool, Bool)) async {
+        let (appWantsReturn, pasteSucceeds, expectReturn) = fixture
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("muesli-return-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        var events: [String] = []
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            PasteController.paste(
+                text: "ship it",
+                appendDictationSentenceSpace: true,
+                shouldPressReturnAfterPaste: { _ in appWantsReturn },
+                pasteboard: pasteboard,
+                targetApplicationProvider: { nil },
+                simulatePasteAction: { _ in events.append("paste"); return pasteSucceeds },
+                pressReturnAction: { events.append("return") },
+                onClipboardSettled: { continuation.resume() }
+            )
+        }
+        #expect(events == (expectReturn ? ["paste", "return"] : ["paste"]))
+    }
+
+    @Test("Return is skipped when another app takes focus before it fires")
+    @MainActor
+    func returnSkippedAfterFocusChange() async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("muesli-return-focus-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        var snapshots = 0
+        var pressed = false
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            PasteController.paste(
+                text: "ship it",
+                appendDictationSentenceSpace: true,
+                shouldPressReturnAfterPaste: { _ in true },
+                pasteboard: pasteboard,
+                targetApplicationProvider: {
+                    snapshots += 1
+                    return snapshots == 1 ? NSRunningApplication.current : nil
+                },
+                simulatePasteAction: { _ in true },
+                pressReturnAction: { pressed = true },
+                onClipboardSettled: { continuation.resume() }
+            )
+        }
+        #expect(snapshots == 2)
+        #expect(!pressed)
+    }
+
     #if DEBUG
     @MainActor
     private static let disabledTelemetry: Void = {
@@ -667,5 +740,18 @@ struct DictationAppFormattingTests {
         #expect(store.load().dictationAppFormattingRules.first?.formatting.finalPeriod == .remove)
         try await controller.applySetting("dictation_format_period_private.app", value: "keep")
         #expect(store.load().dictationAppFormattingRules.isEmpty)
+
+        controller.addDictationFormattingApp(bundleID: "private.app", name: "Private App")
+        try await controller.applySetting("dictation_format_return_private.app", value: "on")
+        #expect(store.load().dictationAppFormattingRules.first?.formatting.pressReturnAfterPaste == true)
+        try await controller.applySetting("dictation_format_return_private.app", value: "off")
+        #expect(store.load().dictationAppFormattingRules.isEmpty)
+
+        // Return sits outside template style: toggling it keeps the chosen template.
+        controller.addDictationFormattingApp(bundleID: "private.app", name: "Private App")
+        try await controller.applySetting(definition.id, value: "lowercase_chat")
+        try await controller.applySetting("dictation_format_return_private.app", value: "on")
+        #expect(store.load().dictationAppFormattingRules.first?.templateID == "lowercase_chat")
+        #expect(definition.read(store.load()) == "lowercase_chat")
     }
 }
