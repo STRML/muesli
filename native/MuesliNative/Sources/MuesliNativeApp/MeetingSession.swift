@@ -305,15 +305,15 @@ final class MeetingSession {
     private let liveVoiceprintAudioBuffer = LiveVoiceprintAudioBuffer()
     private let liveSpeakerClockOffsetStorage = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
     private let totalLiveSpeakerSamplesStorage = OSAllocatedUnfairLock<Int64>(initialState: 0)
-    private let liveSpeakerStatusHandlerStorage = OSAllocatedUnfairLock<(@Sendable (LiveSpeakerLabelSession.Status) -> Void)?>(initialState: nil)
-    private let liveSpeakerCoverageHandlerStorage = OSAllocatedUnfairLock<(@Sendable (TimeInterval) -> Void)?>(initialState: nil)
+    private let liveSpeakerStatusHandlerStorage = LockedCallback<(@Sendable (LiveSpeakerLabelSession.Status) -> Void)?>(nil)
+    private let liveSpeakerCoverageHandlerStorage = LockedCallback<(@Sendable (TimeInterval) -> Void)?>(nil)
     var onLiveSpeakerStatusChanged: (@Sendable (LiveSpeakerLabelSession.Status) -> Void)? {
-        get { liveSpeakerStatusHandlerStorage.withLock { $0 } }
-        set { liveSpeakerStatusHandlerStorage.withLock { $0 = newValue } }
+        get { liveSpeakerStatusHandlerStorage.value }
+        set { liveSpeakerStatusHandlerStorage.value = newValue }
     }
     var onLiveSpeakerCoverageAdvanced: (@Sendable (TimeInterval) -> Void)? {
-        get { liveSpeakerCoverageHandlerStorage.withLock { $0 } }
-        set { liveSpeakerCoverageHandlerStorage.withLock { $0 = newValue } }
+        get { liveSpeakerCoverageHandlerStorage.value }
+        set { liveSpeakerCoverageHandlerStorage.value = newValue }
     }
     var liveSpeakerReconciliationProvider: (() async -> LiveSpeakerReconciliationInput?)?
     private let screenContextCollector = MeetingScreenContextCollector()
@@ -734,7 +734,7 @@ final class MeetingSession {
             guard let self, self.captureLifecycle.acceptsLiveSamples else { return }
             if let existing = self.liveSpeakerSession() {
                 let status = existing.status
-                self.liveSpeakerStatusHandlerStorage.withLock { $0 }?(status)
+                self.liveSpeakerStatusHandlerStorage.value?(status)
                 return
             }
             let offsetSeconds = Double(self.totalLiveSpeakerSamplesStorage.withLock { $0 }) / 16_000.0
@@ -767,11 +767,11 @@ final class MeetingSession {
         let coverageStorage = liveSpeakerCoverageHandlerStorage
         let offsetStorage = liveSpeakerClockOffsetStorage
         session.onStatusChanged = { status in
-            statusStorage.withLock { $0 }?(status)
+            statusStorage.value?(status)
         }
         session.onCoverageAdvanced = { coveredThrough in
             let offset = offsetStorage.withLock { $0 }
-            coverageStorage.withLock { $0 }?(coveredThrough + offset)
+            coverageStorage.value?(coveredThrough + offset)
         }
     }
 
