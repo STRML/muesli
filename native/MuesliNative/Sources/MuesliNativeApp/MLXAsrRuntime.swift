@@ -3,7 +3,8 @@ import MLX
 
 /// What a runtime returns for one audio window.
 struct MLXAsrDecodeResult: Sendable, Equatable {
-    /// Detokenized transcript of the (possibly truncated) tokens.
+    /// Detokenized transcript of the (possibly truncated) tokens, without decoder
+    /// control tokens such as `<|endoftext|>`: those are dropped at the decoding boundary.
     let text: String
     let tokenCount: Int
     let stopReason: MLXAsrStopReason
