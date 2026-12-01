@@ -15701,6 +15701,10 @@ public final class MuesliController: NSObject {
         }
         #endif
         PasteController.paste(text: text, appendDictationSentenceSpace: true,
+            precedingCharacterProvider: { app in DictationContextCapture.precedingCharacter(in: app) },
+            shouldPressReturnAfterPaste: { app in
+                DictationAppFormattingRule.pressesReturn(bundleID: app?.bundleIdentifier, rules: formattingRules)
+            },
             prepareTextForTarget: { text, app in
                 DictationAppFormattingRule.apply(text, bundleID: app?.bundleIdentifier, rules: formattingRules)
             }, onTextPrepared: { preparedText = $0 }, pasteboard: pasteboard,

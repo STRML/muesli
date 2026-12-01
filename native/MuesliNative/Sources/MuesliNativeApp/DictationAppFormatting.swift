@@ -14,6 +14,15 @@ struct DictationAppFormatting: Codable, Equatable, Sendable {
     }
     var letterCase: LetterCase = .unchanged
     var finalPeriod: FinalPeriod = .keep
+    /// Sends chat messages and agent prompts without a keypress. Off unless chosen per app.
+    var pressReturnAfterPaste = false
+
+    /// The text style a template carries. Return is a per-app choice, never part of a template.
+    var style: Self {
+        var style = self
+        style.pressReturnAfterPaste = false
+        return style
+    }
 
     static let unchanged = Self()
     static let lowercaseChat = Self(letterCase: .lowercase, finalPeriod: .remove)
@@ -53,6 +62,11 @@ struct DictationAppFormattingRule: Codable, Equatable, Identifiable, Sendable {
         return rule.formatting.apply(to: text)
     }
 
+    static func pressesReturn(bundleID: String?, rules: [Self]) -> Bool {
+        guard let bundleID else { return false }
+        return rules.contains { $0.bundleID == bundleID && $0.formatting.pressReturnAfterPaste }
+    }
+
     static func activeRules(_ rules: [Self]) -> [Self] {
         rules.filter { !$0.bundleID.isEmpty && $0.formatting != .unchanged }
     }
@@ -80,10 +94,11 @@ struct DictationFormattingTemplate: Codable, Equatable, Identifiable, Sendable {
     static let previewText = "Hey Sam, I'll be there at 5. Are you coming? See you soon."
 
     static func selected(for rule: DictationAppFormattingRule, saved: [Self]) -> Self? {
-        if let template = saved.first(where: { $0.id == rule.templateID && $0.formatting == rule.formatting }) {
+        let style = rule.formatting.style
+        if let template = saved.first(where: { $0.id == rule.templateID && $0.formatting == style }) {
             return template
         }
-        return builtIns.first { $0.formatting == rule.formatting }
+        return builtIns.first { $0.formatting == style }
     }
 }
 
@@ -154,6 +169,7 @@ extension DictationAppFormatting {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         letterCase = try container.decodeIfPresent(LetterCase.self, forKey: .letterCase) ?? .unchanged
         finalPeriod = try container.decodeIfPresent(FinalPeriod.self, forKey: .finalPeriod) ?? .keep
+        pressReturnAfterPaste = try container.decodeIfPresent(Bool.self, forKey: .pressReturnAfterPaste) ?? false
     }
 }
 

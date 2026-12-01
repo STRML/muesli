@@ -19,10 +19,12 @@ extension MuesliController {
             .first(where: { $0.id == templateID }) else { return }
         updateConfig {
             guard let index = $0.dictationAppFormattingRules.firstIndex(where: { $0.bundleID == bundleID }) else { return }
-            if template.formatting == .unchanged {
+            var formatting = template.formatting.style
+            formatting.pressReturnAfterPaste = $0.dictationAppFormattingRules[index].formatting.pressReturnAfterPaste
+            if formatting == .unchanged {
                 $0.dictationAppFormattingRules.remove(at: index)
             } else {
-                $0.dictationAppFormattingRules[index].formatting = template.formatting
+                $0.dictationAppFormattingRules[index].formatting = formatting
                 $0.dictationAppFormattingRules[index].templateID = template.id
             }
         }
@@ -35,11 +37,11 @@ extension MuesliController {
         guard !templates.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
             throw MuesliSettings.Failure.rejected("A template with that name already exists.")
         }
-        guard rule.formatting != .unchanged,
+        guard rule.formatting.style != .unchanged,
               config.dictationAppFormattingRules.first(where: { $0.bundleID == rule.bundleID })?.formatting == rule.formatting else {
             throw MuesliSettings.Failure.rejected("This app's formatting changed. Close this window and try again.")
         }
-        let template = DictationFormattingTemplate(id: "saved_" + UUID().uuidString, name: name, formatting: rule.formatting)
+        let template = DictationFormattingTemplate(id: "saved_" + UUID().uuidString, name: name, formatting: rule.formatting.style)
         updateConfig {
             $0.dictationFormattingTemplates.append(template)
             if let index = $0.dictationAppFormattingRules.firstIndex(where: { $0.bundleID == rule.bundleID }) {
