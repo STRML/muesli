@@ -59,11 +59,29 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         installCaptureIndicator()
     }
 
-    func setStatus(_ text: String) {}
+    /// Dictation changes state without a menu rebuild, so the recording dot follows it here.
+    func setStatus(_ text: String) {
+        applyIcon()
+    }
 
     func refresh() {
         if !isTrackingMenu { needsPresentationUpdate = true }
         updateMenuBarTitle()
+        applyIcon()
+    }
+
+    /// The menu bar mark, with a red dot while a meeting or dictation is recording, and the same dot
+    /// on the Dock icon.
+    private func applyIcon() {
+        guard let button = statusItem.button else { return }
+        let recording = controller.isRecordingIndicatorActive
+        let base = statusIcon
+        if recording, let base {
+            button.image = MenuBarIconRenderer.withRecordingDot(base)
+        } else {
+            button.image = base
+        }
+        DockRecordingIndicator.update(isRecording: recording)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -95,7 +113,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     func refreshIcon() {
-        statusItem.button?.image = statusIcon
+        applyIcon()
         updateMenuBarTitle()
     }
 
@@ -138,10 +156,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func build() {
         if let button = statusItem.button {
-            button.image = statusIcon
             button.imageScaling = .scaleProportionallyDown
             button.toolTip = AppIdentity.displayName
         }
+        applyIcon()
         rebuildMenu()
         updateMenuBarTitle()
         statusItem.menu = menu
