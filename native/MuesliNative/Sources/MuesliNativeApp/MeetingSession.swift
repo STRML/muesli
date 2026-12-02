@@ -1224,7 +1224,11 @@ final class MeetingSession {
         var diarizationSegments: [TimedSpeakerSegment]?
         var systemSpeakerCentroids: [String: [Float]] = [:]
         if inPerson {
-            diarizationSegments = await InPersonMeeting.diarize(copy: inPersonDiarizationCopy, using: transcriptionCoordinator)
+            diarizationSegments = await InPersonMeeting.diarize(
+                copy: inPersonDiarizationCopy,
+                using: transcriptionCoordinator,
+                backend: currentBackend()
+            )
         } else if let systemAudioURL {
             // Run speaker diarization on system audio (batch post-processing)
             if let diarizationResult = try? await transcriptionCoordinator.diarizeSystemAudioWithCentroids(
