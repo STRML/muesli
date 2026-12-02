@@ -43,9 +43,13 @@ enum InPersonMeeting {
     }
 
     /// Diarizes and deletes the copy. Any failure means "no diarization", never a failed meeting.
-    static func diarize(copy: URL?, using coordinator: TranscriptionCoordinator) async -> [TimedSpeakerSegment]? {
+    static func diarize(
+        copy: URL?,
+        using coordinator: TranscriptionCoordinator,
+        backend: BackendOption? = nil
+    ) async -> [TimedSpeakerSegment]? {
         guard let copy else { return nil }
         defer { try? FileManager.default.removeItem(at: copy) }
-        return (try? await coordinator.diarizeSystemAudio(at: copy)) ?? nil
+        return (try? await coordinator.diarizeSystemAudio(at: copy, backend: backend)) ?? nil
     }
 }
