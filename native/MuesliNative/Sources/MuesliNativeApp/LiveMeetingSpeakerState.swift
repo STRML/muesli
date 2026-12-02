@@ -452,11 +452,25 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
         }
     }
 
+    /// Drops a speaker nobody has heard yet: no cluster and no turn points at them. Returns the
+    /// removed entry, or nil for You and for anyone who has spoken.
+    @discardableResult
+    mutating func removeUnspokenEntry(_ entryID: String) -> LiveSpeakerEntry? {
+        guard let index = entries.firstIndex(where: { $0.id == entryID }),
+              !entries[index].isSelf,
+              entries[index].clusterIDs.isEmpty,
+              !turns.contains(where: { $0.explicitSpeakerID == entryID }) else { return nil }
+        return entries.remove(at: index)
+    }
+
     /// Merges calendar/call-roster participants into the live speaker roster without
     /// duplicating existing entries or overwriting custom speaker assignments.
     mutating func syncParticipants(_ participants: [MeetingParticipant]) {
         for participant in participants {
-            let trimmed = participant.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = MeetingContactIdentity.compactDisplayName(
+                participant.displayName,
+                emailAddress: participant.emailAddress
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             guard (try? DictationStore.validatedSpeakerName(trimmed)) != nil else { continue }
             if !isInPerson && trimmed.caseInsensitiveCompare("You") == .orderedSame { continue }

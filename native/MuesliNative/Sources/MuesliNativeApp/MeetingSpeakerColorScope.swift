@@ -1,0 +1,50 @@
+// Purpose: Gives one meeting's speaker chips, dots and transcript bars the same distinct colors
+// Created: 2026-12-02
+
+import MuesliCore
+import SwiftUI
+
+/// Sets `speakerColorRoster` for a meeting from its people: saved participants and speakers,
+/// and while it records, the live speaker bar's names. The live store changes on every caption,
+/// so it is read here, in a modifier, which re-runs alone; the detail view it wraps does not.
+struct MeetingSpeakerColorScope: ViewModifier {
+    let meetingID: Int64
+    let controller: MuesliController
+    let appState: AppState
+
+    @State private var savedNames: [String] = []
+    @State private var roster = SpeakerColorRoster()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.speakerColorRoster, roster)
+            .onChange(of: savedNames + liveNames, initial: true) { _, names in
+                let next = SpeakerColorRoster(names: names)
+                if next != roster { roster = next }
+            }
+            .task(id: meetingID) { await reloadSavedNames() }
+            .onReceive(NotificationCenter.default.publisher(for: .meetingParticipantsDidChange)) { reload(on: $0) }
+            .onReceive(NotificationCenter.default.publisher(for: .meetingSpeakersDidChange)) { reload(on: $0) }
+    }
+
+    private var liveNames: [String] {
+        guard appState.liveMeetingTranscriptOwnerID == meetingID else { return [] }
+        let speakers = appState.liveMeetingSpeakerStore.entries.filter { !$0.isSelf }.map(\.displayName)
+        return speakers + appState.liveMeetingParticipants.map(Self.participantName)
+    }
+
+    private func reload(on notification: Notification) {
+        if let id = notification.object as? Int64, id != meetingID { return }
+        Task { await reloadSavedNames() }
+    }
+
+    private func reloadSavedNames() async {
+        async let participants = (try? controller.meetingParticipants(meetingID: meetingID)) ?? []
+        async let speakers = (try? controller.meetingSpeakers(meetingID: meetingID)) ?? []
+        savedNames = await participants.map(Self.participantName) + speakers.map { $0.profileName ?? $0.label }
+    }
+
+    private static func participantName(_ participant: MeetingParticipant) -> String {
+        MeetingContactIdentity.compactDisplayName(participant.displayName, emailAddress: participant.emailAddress)
+    }
+}

@@ -228,6 +228,46 @@ struct SpeakerPickerTests {
         #expect(SpeakerColorPalette.color(for: "Others") == MuesliTheme.textTertiary)
     }
 
+    /// Four of these names hash to the same swatch, as four people in one real meeting did.
+    private static let collidingMeeting = [
+        "Alex Lindqvist", "Dana Hosie", "Frankie Chen", "Frankie Okafor",
+        "Casey Hosie", "Dana Chen", "Speaker 4",
+    ]
+
+    @Test("people in one meeting get distinct colors even when their names hash alike")
+    func rosterSeparatesCollidingNames() {
+        let indices = SpeakerColorPalette.swatchIndices(for: Self.collidingMeeting)
+        #expect(indices.count == Self.collidingMeeting.count)
+        #expect(Set(indices.values).count == Self.collidingMeeting.count)
+
+        let roster = SpeakerColorRoster(names: Self.collidingMeeting)
+        #expect(Set(Self.collidingMeeting.map { roster.color(for: $0) }).count == Self.collidingMeeting.count)
+    }
+
+    @Test("a meeting's colors do not depend on the order or spelling its names arrive in")
+    func rosterIsOrderIndependent() {
+        let forward = SpeakerColorPalette.swatchIndices(for: Self.collidingMeeting)
+        let reversed = SpeakerColorPalette.swatchIndices(for: Self.collidingMeeting.reversed())
+        let respelled = SpeakerColorPalette.swatchIndices(
+            for: Self.collidingMeeting.map { "  \($0.uppercased()) " } + ["frankie chen"]
+        )
+        #expect(forward == reversed)
+        #expect(forward == respelled)
+    }
+
+    @Test("past eight people every name still gets a color, and You and Others keep theirs")
+    func rosterBeyondPalette() {
+        let names = (1...12).map { "Person \($0)" }
+        let indices = SpeakerColorPalette.swatchIndices(for: names + ["You", "Others", "Unknown speaker", " "])
+        #expect(indices.count == names.count)
+        #expect(Set(indices.values).count == 8)
+
+        let roster = SpeakerColorRoster(names: names + ["You"])
+        #expect(roster.color(for: "You") == MuesliTheme.accentText)
+        #expect(roster.color(for: "others") == MuesliTheme.textTertiary)
+        #expect(roster.color(for: "Not In This Meeting") == SpeakerColorPalette.color(for: "Not In This Meeting"))
+    }
+
     // MARK: - Quick-add participant filter
 
     @Test("quick-add participant filter excludes already attached participants and ranks create first")
