@@ -226,13 +226,14 @@ private struct MeetingSpeakerRow: View {
     let onDelete: () async -> Void
 
     @State private var isConfirmingDelete = false
+    @Environment(\.speakerColorRoster) private var speakerColors
 
     var body: some View {
         HStack(spacing: MuesliTheme.spacing8) {
             Button(action: onEdit) {
                 HStack(alignment: .center, spacing: MuesliTheme.spacing8) {
                     Circle()
-                        .fill(SpeakerColorPalette.color(for: speaker.profileName ?? speaker.label))
+                        .fill(speakerColors.color(for: speaker.profileName ?? speaker.label))
                         .frame(width: 8, height: 8)
 
                     VStack(alignment: .leading, spacing: 2) {

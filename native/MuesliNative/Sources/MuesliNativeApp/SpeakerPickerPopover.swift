@@ -127,18 +127,64 @@ enum SpeakerColorPalette {
     ]
 
     static func color(for speaker: String) -> Color {
-        let normalized = speaker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized == "you" {
+        color(for: speaker, indices: [:])
+    }
+
+    /// One swatch per name for the people in one meeting, keyed by normalized name. Each name
+    /// starts at its hashed swatch and moves to the next free one, in name order, so the same set
+    /// of names always gets the same colors. Past eight names, swatches repeat.
+    static func swatchIndices(for names: [String]) -> [String: Int] {
+        swatchIndices(for: names, keeping: [:])
+    }
+
+    /// Like `swatchIndices(for:)`, but every key already in `existing` keeps its swatch and only
+    /// new names are placed, so people already on screen never change color.
+    static func swatchIndices(for names: [String], keeping existing: [String: Int]) -> [String: Int] {
+        let keys = Set(names.map(normalized))
+            .filter { fixedColor(forNormalized: $0) == nil && existing[$0] == nil }
+            .sorted()
+        var taken = Set(existing.values)
+        var indices = existing
+        for key in keys {
+            var index = preferredIndex(forNormalized: key)
+            while taken.count < swatches.count, taken.contains(index) {
+                index = (index + 1) % swatches.count
+            }
+            taken.insert(index)
+            indices[key] = index
+        }
+        return indices
+    }
+
+    fileprivate static func color(for speaker: String, indices: [String: Int]) -> Color {
+        let key = normalized(speaker)
+        if let fixed = fixedColor(forNormalized: key) {
+            return fixed
+        }
+        return swatches[indices[key] ?? preferredIndex(forNormalized: key)]
+    }
+
+    /// An email-only name ("pat@example.com") and its compact form ("pat") are one person on
+    /// screen, so they share a key.
+    private static func normalized(_ speaker: String) -> String {
+        let key = speaker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let at = key.firstIndex(of: "@"), at != key.startIndex else { return key }
+        return String(key[..<at])
+    }
+
+    private static func fixedColor(forNormalized key: String) -> Color? {
+        switch key {
+        case "you":
             return MuesliTheme.accentText
-        }
-        if normalized.isEmpty
-            || normalized == "others"
-            || normalized == "unknown speaker"
-            || normalized == "multiple speakers" {
+        case "", "others", "unknown speaker", "multiple speakers":
             return MuesliTheme.textTertiary
+        default:
+            return nil
         }
-        let hash = fnv1a64(normalized)
-        return swatches[Int(hash % UInt64(swatches.count))]
+    }
+
+    private static func preferredIndex(forNormalized key: String) -> Int {
+        Int(fnv1a64(key) % UInt64(swatches.count))
     }
 
     private static func fnv1a64(_ string: String) -> UInt64 {
@@ -148,6 +194,41 @@ enum SpeakerColorPalette {
             hash &*= 1_099_511_628_211
         }
         return hash
+    }
+}
+
+/// The colors of the people in one meeting, so every chip, dot and transcript bar for a person
+/// agrees and two people in the meeting never share a color while a free one is left.
+struct SpeakerColorRoster: Equatable {
+    private let indices: [String: Int]
+
+    init(names: [String] = []) {
+        indices = SpeakerColorPalette.swatchIndices(for: names)
+    }
+
+    private init(indices: [String: Int]) {
+        self.indices = indices
+    }
+
+    /// Adds the names not already here without moving anyone who is, so a name joining mid-call
+    /// cannot recolor the people already on screen.
+    func extended(with names: [String]) -> SpeakerColorRoster {
+        SpeakerColorRoster(indices: SpeakerColorPalette.swatchIndices(for: names, keeping: indices))
+    }
+
+    func color(for speaker: String) -> Color {
+        SpeakerColorPalette.color(for: speaker, indices: indices)
+    }
+}
+
+private struct SpeakerColorRosterKey: EnvironmentKey {
+    static let defaultValue = SpeakerColorRoster()
+}
+
+extension EnvironmentValues {
+    var speakerColorRoster: SpeakerColorRoster {
+        get { self[SpeakerColorRosterKey.self] }
+        set { self[SpeakerColorRosterKey.self] = newValue }
     }
 }
 
@@ -453,6 +534,7 @@ struct SpeakerPickerPopover: View {
     @State private var keyboardScrollRequest = 0
     @FocusState private var isSearchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.speakerColorRoster) private var speakerColors
 
     init(
         title: String,
@@ -586,7 +668,7 @@ struct SpeakerPickerPopover: View {
 
             if let label = currentAssignedName ?? currentClusterLabel {
                 Circle()
-                    .fill(SpeakerColorPalette.color(for: label))
+                    .fill(speakerColors.color(for: label))
                     .frame(width: 8, height: 8)
             }
 
@@ -748,10 +830,10 @@ struct SpeakerPickerPopover: View {
                 } else if candidate.mergeClusterLabel != nil {
                     Image(systemName: "arrow.triangle.merge")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SpeakerColorPalette.color(for: candidate.displayName))
+                        .foregroundStyle(speakerColors.color(for: candidate.displayName))
                 } else {
                     Circle()
-                        .fill(SpeakerColorPalette.color(for: candidate.displayName))
+                        .fill(speakerColors.color(for: candidate.displayName))
                         .frame(width: 8, height: 8)
                 }
 
