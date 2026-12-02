@@ -69,7 +69,7 @@ struct MeetingSpeakerColorScopeTests {
 
         appState.liveMeetingTranscriptOwnerID = meetingID
         _ = try appState.liveMeetingSpeakerStore.addSpeaker(name: "Frankie Okafor")
-        let liveRoster = SpeakerColorRoster(names: saved + ["Frankie Okafor"])
+        let liveRoster = savedRoster.extended(with: ["Frankie Okafor"])
         #expect(liveRoster != savedRoster)
         try await pump(hosting) { box.roster == liveRoster }
         #expect(box.roster == liveRoster, "\(String(describing: box.roster))")

@@ -255,6 +255,23 @@ struct SpeakerPickerTests {
         #expect(forward == respelled)
     }
 
+    @Test("a name joining the roster keeps everyone already in it on their color")
+    func rosterExtensionIsSticky() {
+        // "Alex Lindqvist" sorts first and hashes to Frankie Chen's swatch, so a roster rebuilt
+        // from scratch would hand it Frankie's color and push Frankie to the next one.
+        let existing = ["Frankie Chen", "Gray Chen"]
+        let roster = SpeakerColorRoster(names: existing)
+        let extended = roster.extended(with: existing + ["Alex Lindqvist"])
+
+        for name in existing {
+            #expect(extended.color(for: name) == roster.color(for: name))
+        }
+        let newcomer = extended.color(for: "Alex Lindqvist")
+        #expect(!existing.map { extended.color(for: $0) }.contains(newcomer))
+        #expect(SpeakerColorRoster(names: existing + ["Alex Lindqvist"]).color(for: "Frankie Chen") != roster.color(for: "Frankie Chen"))
+        #expect(extended.extended(with: existing) == extended)
+    }
+
     @Test("an email-only name and its compact form get the same color")
     func rosterTreatsEmailAsItsLocalPart() {
         let roster = SpeakerColorRoster(names: ["pat@example.com", "Dana Chen"])

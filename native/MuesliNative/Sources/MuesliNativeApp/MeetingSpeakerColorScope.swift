@@ -18,12 +18,20 @@ struct MeetingSpeakerColorScope: ViewModifier {
     /// Only the newest load may write, so an earlier read that finishes last cannot win.
     @State private var latestLoad = 0
     @State private var roster = SpeakerColorRoster()
+    @State private var rosterMeetingID: Int64?
+
+    private struct RosterInput: Equatable {
+        let meetingID: Int64
+        let names: [String]
+    }
 
     func body(content: Content) -> some View {
         content
             .environment(\.speakerColorRoster, roster)
-            .onChange(of: savedNames + liveNames, initial: true) { _, names in
-                let next = SpeakerColorRoster(names: names)
+            .onChange(of: RosterInput(meetingID: meetingID, names: savedNames + liveNames), initial: true) { _, input in
+                let base = rosterMeetingID == input.meetingID ? roster : SpeakerColorRoster()
+                rosterMeetingID = input.meetingID
+                let next = base.extended(with: input.names)
                 if next != roster { roster = next }
             }
             .task(id: meetingID) { await reloadSavedNames() }

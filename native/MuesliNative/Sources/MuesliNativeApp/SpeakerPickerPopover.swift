@@ -134,9 +134,17 @@ enum SpeakerColorPalette {
     /// starts at its hashed swatch and moves to the next free one, in name order, so the same set
     /// of names always gets the same colors. Past eight names, swatches repeat.
     static func swatchIndices(for names: [String]) -> [String: Int] {
-        let keys = Set(names.map(normalized)).filter { fixedColor(forNormalized: $0) == nil }.sorted()
-        var taken = Set<Int>()
-        var indices: [String: Int] = [:]
+        swatchIndices(for: names, keeping: [:])
+    }
+
+    /// Like `swatchIndices(for:)`, but every key already in `existing` keeps its swatch and only
+    /// new names are placed, so people already on screen never change color.
+    static func swatchIndices(for names: [String], keeping existing: [String: Int]) -> [String: Int] {
+        let keys = Set(names.map(normalized))
+            .filter { fixedColor(forNormalized: $0) == nil && existing[$0] == nil }
+            .sorted()
+        var taken = Set(existing.values)
+        var indices = existing
         for key in keys {
             var index = preferredIndex(forNormalized: key)
             while taken.count < swatches.count, taken.contains(index) {
@@ -196,6 +204,16 @@ struct SpeakerColorRoster: Equatable {
 
     init(names: [String] = []) {
         indices = SpeakerColorPalette.swatchIndices(for: names)
+    }
+
+    private init(indices: [String: Int]) {
+        self.indices = indices
+    }
+
+    /// Adds the names not already here without moving anyone who is, so a name joining mid-call
+    /// cannot recolor the people already on screen.
+    func extended(with names: [String]) -> SpeakerColorRoster {
+        SpeakerColorRoster(indices: SpeakerColorPalette.swatchIndices(for: names, keeping: indices))
     }
 
     func color(for speaker: String) -> Color {
