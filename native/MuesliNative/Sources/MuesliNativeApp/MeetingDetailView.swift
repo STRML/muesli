@@ -95,6 +95,13 @@ private struct LiveTranscriptSection: View {
             onRenameSpeakerEntry: { entryID, selection in
                 controller.renameLiveSpeaker(entryID: entryID, selection: selection)
             },
+            onRemoveParticipant: { entryID, participantIdentifier in
+                controller.removeLiveParticipant(
+                    meetingID: meetingID,
+                    entryID: entryID,
+                    participantIdentifier: participantIdentifier
+                )
+            },
             onSearchPeople: { query in
                 (try? await controller.globalSearchWorker.people(matching: query)) ?? []
             }
@@ -207,6 +214,7 @@ struct MeetingDetailView: View {
                         .clipped()
                 }
                 .background(MuesliTheme.backgroundBase)
+                .modifier(MeetingSpeakerColorScope(meetingID: meeting.id, controller: controller, appState: appState))
                 .onAppear {
                     selectLiveTabIfRecordingStarted(meeting)
                     threadContext = controller.meetingThreadContext(for: meeting.id)
@@ -2966,6 +2974,7 @@ struct TranscriptChatBubble: View {
 
     @State private var isSpeakerPickerPresented = false
     @State private var isHoveringSpeaker = false
+    @Environment(\.speakerColorRoster) private var speakerColors
 
     private var editableSpeakerLabel: String? {
         guard !message.isUser,
@@ -2991,7 +3000,7 @@ struct TranscriptChatBubble: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Circle()
-                                    .fill(SpeakerColorPalette.color(for: speaker))
+                                    .fill(speakerColors.color(for: speaker))
                                     .frame(width: 6, height: 6)
                                 Text(speaker)
                                     .font(MuesliTheme.metadata())

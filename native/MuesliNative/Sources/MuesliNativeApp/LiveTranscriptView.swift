@@ -81,7 +81,7 @@ enum LiveSpeakerBarPresentation {
         enum Kind: Equatable, Sendable {
             case selfSpeaker
             case activeSpeaker(clusterID: String?, entryID: String?, isGeneric: Bool)
-            case unassignedParticipant(name: String, participantIdentifier: String?)
+            case unassignedParticipant(name: String, participantIdentifier: String?, entryID: String?)
         }
 
         let id: String
@@ -160,7 +160,7 @@ enum LiveSpeakerBarPresentation {
                 chips.append(Chip(
                     id: entry.id,
                     title: entry.displayName,
-                    kind: .unassignedParticipant(name: entry.displayName, participantIdentifier: entry.participantIdentifier),
+                    kind: .unassignedParticipant(name: entry.displayName, participantIdentifier: entry.participantIdentifier, entryID: entry.id),
                     isInteractive: true
                 ))
             }
@@ -177,7 +177,8 @@ enum LiveSpeakerBarPresentation {
             unnamedClusters.append(LiveSpeakerLabeler.fallbackLabel)
         }
 
-        for participant in participants {
+        let representedParticipants = Set(store.entries.compactMap(\.participantIdentifier))
+        for participant in participants where !representedParticipants.contains(participant.participantIdentifier) {
             let name = MeetingContactIdentity.compactDisplayName(
                 participant.displayName,
                 emailAddress: participant.emailAddress
@@ -189,7 +190,7 @@ enum LiveSpeakerBarPresentation {
             chips.append(Chip(
                 id: "participant:\(participant.participantIdentifier)",
                 title: name,
-                kind: .unassignedParticipant(name: name, participantIdentifier: participant.participantIdentifier),
+                kind: .unassignedParticipant(name: name, participantIdentifier: participant.participantIdentifier, entryID: nil),
                 isInteractive: true
             ))
         }
@@ -259,6 +260,7 @@ struct LiveTranscriptParagraphView: View, Equatable {
     var speakerDirectory: LiveSpeakerDirectorySnapshot? = nil
     var onSelectSpeaker: ((_ clusterID: String?, _ turnID: UUID?, _ selection: SpeakerPickerSelection) -> Void)? = nil
     var onSearchPeople: (@MainActor (String) async -> [MeetingParticipantDraft])? = nil
+    var speakerColors = SpeakerColorRoster()
 
     @State private var isSpeakerPickerPresented = false
     @State private var isHoveringSpeaker = false
@@ -267,6 +269,7 @@ struct LiveTranscriptParagraphView: View, Equatable {
         lhs.paragraph == rhs.paragraph
             && lhs.canEditSpeaker == rhs.canEditSpeaker
             && lhs.speakerDirectory == rhs.speakerDirectory
+            && lhs.speakerColors == rhs.speakerColors
     }
 
     private var isInteractiveSpeakerHeader: Bool {
@@ -299,7 +302,7 @@ struct LiveTranscriptParagraphView: View, Equatable {
             .padding(.leading, MuesliTheme.spacing8)
             .overlay(alignment: .leading) {
                 Rectangle()
-                    .fill(paragraph.isUser ? MuesliTheme.accentText.opacity(0.55) : SpeakerColorPalette.color(for: paragraph.speaker ?? "Others").opacity(0.55))
+                    .fill(paragraph.isUser ? MuesliTheme.accentText.opacity(0.55) : speakerColors.color(for: paragraph.speaker ?? "Others").opacity(0.55))
                     .frame(width: 2)
             }
         }
@@ -314,7 +317,7 @@ struct LiveTranscriptParagraphView: View, Equatable {
             } label: {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(SpeakerColorPalette.color(for: speaker))
+                        .fill(speakerColors.color(for: speaker))
                         .frame(width: 6, height: 6)
                     Text(speaker)
                         .font(MuesliTheme.metadata())
@@ -367,7 +370,7 @@ struct LiveTranscriptParagraphView: View, Equatable {
             HStack(spacing: 5) {
                 if !paragraph.isUser {
                     Circle()
-                        .fill(SpeakerColorPalette.color(for: speaker))
+                        .fill(speakerColors.color(for: speaker))
                         .frame(width: 6, height: 6)
                 }
                 Text(speaker + (paragraph.timestamp.map { "  \($0)" } ?? ""))
@@ -511,6 +514,7 @@ struct LiveTranscriptFeedView: View {
     var speakerDirectory: LiveSpeakerDirectorySnapshot? = nil
     var onSelectSpeaker: ((_ clusterID: String?, _ turnID: UUID?, _ selection: SpeakerPickerSelection) -> Void)? = nil
     var onSearchPeople: (@MainActor (String) async -> [MeetingParticipantDraft])? = nil
+    @Environment(\.speakerColorRoster) private var speakerColors
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
@@ -528,7 +532,8 @@ struct LiveTranscriptFeedView: View {
                         canEditSpeaker: canEditSpeakers,
                         speakerDirectory: speakerDirectory,
                         onSelectSpeaker: onSelectSpeaker,
-                        onSearchPeople: onSearchPeople
+                        onSearchPeople: onSearchPeople,
+                        speakerColors: speakerColors
                     )
                     .equatable()
                 }
@@ -553,11 +558,13 @@ struct LiveSpeakerBar: View {
     var onEnableLiveLabels: (() -> Void)? = nil
     var onSelectSpeaker: ((_ clusterID: String?, _ turnID: UUID?, _ selection: SpeakerPickerSelection) -> Void)? = nil
     var onRenameSpeakerEntry: ((_ entryID: String, _ selection: SpeakerPickerSelection) -> Void)? = nil
+    var onRemoveParticipant: ((_ entryID: String?, _ participantIdentifier: String?) -> Void)? = nil
     var onSearchPeople: (@MainActor (String) async -> [MeetingParticipantDraft])? = nil
 
     @State private var activeChipPopoverID: String?
     @State private var isAddPopoverPresented = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.speakerColorRoster) private var speakerColors
 
     private var presentation: LiveSpeakerBarPresentation.Output {
         LiveSpeakerBarPresentation.build(
@@ -624,7 +631,7 @@ struct LiveSpeakerBar: View {
             } label: {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(SpeakerColorPalette.color(for: chip.title))
+                        .fill(speakerColors.color(for: chip.title))
                         .frame(width: 6, height: 6)
                     Text(chip.title)
                         .font(MuesliTheme.captionMedium())
@@ -669,13 +676,13 @@ struct LiveSpeakerBar: View {
                 )
             }
 
-        case .unassignedParticipant(let name, let identifier):
+        case .unassignedParticipant(let name, let identifier, let entryID):
             Button {
                 activeChipPopoverID = chip.id
             } label: {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(SpeakerColorPalette.color(for: name).opacity(0.75))
+                        .fill(speakerColors.color(for: name).opacity(0.75))
                         .frame(width: 6, height: 6)
                     Text(name)
                         .font(MuesliTheme.caption())
@@ -688,11 +695,12 @@ struct LiveSpeakerBar: View {
             }
             .buttonStyle(.muesli(.raised))
             .fixedSize()
-            .help("In this meeting — click to assign to an active speaker")
+            .help("In this meeting — click to assign to an active speaker or remove")
             .popover(isPresented: chipPopoverBinding(for: chip.id), arrowEdge: .bottom) {
                 unassignedParticipantPopover(
                     name: name,
                     identifier: identifier,
+                    entryID: entryID,
                     unnamedClusters: unnamedClusters
                 )
             }
@@ -702,6 +710,7 @@ struct LiveSpeakerBar: View {
     private func unassignedParticipantPopover(
         name: String,
         identifier: String?,
+        entryID: String?,
         unnamedClusters: [String]
     ) -> some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
@@ -739,7 +748,7 @@ struct LiveSpeakerBar: View {
                         } label: {
                             HStack(spacing: MuesliTheme.spacing8) {
                                 Circle()
-                                    .fill(SpeakerColorPalette.color(for: cluster))
+                                    .fill(speakerColors.color(for: cluster))
                                     .frame(width: 8, height: 8)
                                 Text(cluster)
                                     .font(MuesliTheme.callout())
@@ -753,6 +762,22 @@ struct LiveSpeakerBar: View {
                         .buttonStyle(.muesli(.quiet, compresses: false))
                     }
                 }
+            }
+
+            if let onRemoveParticipant {
+                Divider()
+                Button(role: .destructive) {
+                    activeChipPopoverID = nil
+                    onRemoveParticipant(entryID, identifier)
+                } label: {
+                    Label("Remove from meeting", systemImage: "person.badge.minus")
+                        .font(MuesliTheme.callout())
+                        .padding(.horizontal, MuesliTheme.spacing8)
+                        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.muesli(.destructive))
+                .accessibilityIdentifier("live.speakerBar.removeParticipantButton")
             }
         }
         .padding(MuesliTheme.spacing12)
@@ -885,6 +910,7 @@ struct LiveTranscriptView: View {
     var onEnableLiveLabels: (() -> Void)? = nil
     var onSelectSpeaker: ((_ clusterID: String?, _ turnID: UUID?, _ selection: SpeakerPickerSelection) -> Void)? = nil
     var onRenameSpeakerEntry: ((_ entryID: String, _ selection: SpeakerPickerSelection) -> Void)? = nil
+    var onRemoveParticipant: ((_ entryID: String?, _ participantIdentifier: String?) -> Void)? = nil
     var onSearchPeople: (@MainActor (String) async -> [MeetingParticipantDraft])? = nil
     @State var presentation = LiveTranscriptPresentationModel()
     @State private var didCopy = false
@@ -946,6 +972,7 @@ struct LiveTranscriptView: View {
                     onEnableLiveLabels: onEnableLiveLabels,
                     onSelectSpeaker: onSelectSpeaker,
                     onRenameSpeakerEntry: onRenameSpeakerEntry,
+                    onRemoveParticipant: onRemoveParticipant,
                     onSearchPeople: onSearchPeople
                 )
                 Divider()

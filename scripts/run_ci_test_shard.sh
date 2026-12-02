@@ -365,6 +365,7 @@ case "${shard}" in
       LiveVoiceprintMatcherTests
       LiveSpeakerReconcilerTests
       SpeakerPickerTests
+      MeetingSpeakerColorScopeTests
     )
     ;;
   *)

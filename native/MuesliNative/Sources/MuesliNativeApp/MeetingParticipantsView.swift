@@ -144,6 +144,7 @@ struct MeetingParticipantsView: View {
     @State private var matchingPeople: [String: [MeetingParticipantDraft]] = [:]
     @State private var errorMessage: String?
     @FocusState private var isQuickAddFocused: Bool
+    @Environment(\.speakerColorRoster) private var speakerColors
 
     init(
         meetingID: Int64,
@@ -507,7 +508,7 @@ struct MeetingParticipantsView: View {
                                     .foregroundStyle(MuesliTheme.accentText)
                             } else {
                                 Circle()
-                                    .fill(SpeakerColorPalette.color(for: candidate.displayName))
+                                    .fill(speakerColors.color(for: candidate.displayName))
                                     .frame(width: 8, height: 8)
                             }
 
@@ -643,7 +644,7 @@ struct MeetingParticipantsView: View {
         )
         return HStack(spacing: MuesliTheme.spacing8) {
             Circle()
-                .fill(SpeakerColorPalette.color(for: displayName))
+                .fill(speakerColors.color(for: displayName))
                 .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 1) {
