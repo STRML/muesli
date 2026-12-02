@@ -204,6 +204,31 @@ struct UISnapshotTests {
             width: 640, height: 400, name: "13-transcript-bubbles")
     }
 
+    @Test("live speaker bar: hash-only colors next to the meeting roster's colors")
+    func liveSpeakerBarColors() throws {
+        var store = LiveMeetingSpeakerStore()
+        _ = store.appendTurn(source: "You", startSeconds: 0, endSeconds: 1, timestampLabel: "10:00:00", liveClusterID: "You", text: "Hi")
+        _ = store.appendTurn(source: "Others", startSeconds: 2, endSeconds: 4, timestampLabel: "10:00:02", liveClusterID: "Speaker 4", text: "Hello")
+        let names = ["Alex Lindqvist", "Dana Hosie", "Frankie Chen", "Frankie Okafor", "Casey Hosie", "Dana Chen"]
+        let participants = names.enumerated().map {
+            MeetingParticipant(meetingID: 1, participantIdentifier: "call:\($0.offset)", displayName: $0.element, insertionOrder: $0.offset)
+        }
+        store.syncParticipants(participants)
+        let bar = LiveSpeakerBar(
+            speakerStore: store,
+            diarizationStatus: .active(speakerCount: 1),
+            directory: LiveSpeakerDirectorySnapshot.make(store: store, profiles: [], participants: participants),
+            participants: participants,
+            copyText: "Transcript",
+            didCopy: false,
+            onCopy: {},
+            onSelectSpeaker: { _, _, _ in }
+        )
+        try render(bar, width: 720, height: 90, name: "14-live-speaker-bar-hash-only")
+        try render(bar.environment(\.speakerColorRoster, SpeakerColorRoster(names: names + ["Speaker 4"])),
+                   width: 720, height: 90, name: "15-live-speaker-bar-meeting-roster")
+    }
+
     @Test("settings: private meetings, auto export and folder suggestions")
     func settings() throws {
         let f = try makeFixture()

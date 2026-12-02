@@ -29,6 +29,82 @@ struct LiveMeetingSpeakerStateTests {
         }
     }
 
+    @Test("a speaker added by mistake who never spoke can be removed from the live bar")
+    func removeUnspokenSpeaker() throws {
+        var store = LiveMeetingSpeakerStore()
+        let typo = try store.addSpeaker(name: "Ali")
+        let participant = MeetingParticipant(meetingID: 1, participantIdentifier: "call:casey", displayName: "Casey Hosie", insertionOrder: 0)
+        store.syncParticipants([participant])
+
+        let chips = LiveSpeakerBarPresentation.build(store: store, participants: [participant], diarizationStatus: .active(speakerCount: 1)).chips
+        let typoChip = try #require(chips.first { $0.title == "Ali" })
+        #expect(typoChip.kind == LiveSpeakerBarPresentation.Chip.Kind.unassignedParticipant(name: "Ali", participantIdentifier: nil, entryID: typo.id))
+        let participantChip = try #require(chips.first { $0.title == "Casey Hosie" })
+        guard case .unassignedParticipant(_, "call:casey", let participantEntryID?) = participantChip.kind else {
+            Issue.record("Expected an unassigned participant chip with its entry, got \(String(describing: participantChip.kind))")
+            return
+        }
+
+        #expect(store.removeUnspokenEntry(typo.id)?.id == typo.id)
+        #expect(store.removeUnspokenEntry(participantEntryID)?.participantIdentifier == "call:casey")
+        store.syncParticipants([])
+
+        let titles = LiveSpeakerBarPresentation.build(store: store, participants: [], diarizationStatus: .active(speakerCount: 1)).chips.map(\.title)
+        #expect(titles == ["You"])
+    }
+
+    @Test("a speaker who has spoken, or You, is never removed")
+    func removeKeepsSpeakersWhoSpoke() throws {
+        var store = LiveMeetingSpeakerStore()
+        let rawTurn = store.appendTurn(
+            source: "Others", startSeconds: 0, endSeconds: 2,
+            timestampLabel: "10:00:00", liveClusterID: "Speaker 1", text: "Hi"
+        )
+        let turn = try #require(rawTurn)
+        let clustered = try store.assignCluster("Speaker 1", to: .newName("Alex Rivera"))
+        let reassigned = try store.reassignTurn(turn.id, to: .newName("Dana Chen"))
+
+        #expect(store.removeUnspokenEntry(clustered.id) == nil)
+        #expect(store.removeUnspokenEntry(reassigned.id) == nil)
+        #expect(store.removeUnspokenEntry(LiveMeetingSpeakerStore.selfEntryID) == nil)
+        #expect(store.entries.contains { $0.id == clustered.id })
+        #expect(store.entries.contains { $0.id == reassigned.id })
+    }
+
+    @Test("a calendar participant known only by an email address shows one chip")
+    func emailOnlyParticipantShowsOnce() {
+        var store = LiveMeetingSpeakerStore()
+        let participant = MeetingParticipant(
+            meetingID: 1,
+            participantIdentifier: "email:pat@example.com",
+            displayName: "pat@example.com",
+            emailAddress: "pat@example.com",
+            insertionOrder: 0
+        )
+        store.syncParticipants([participant])
+
+        let titles = LiveSpeakerBarPresentation.build(store: store, participants: [participant], diarizationStatus: .active(speakerCount: 1)).chips.map(\.title)
+        #expect(titles == ["You", "pat@example.com"])
+    }
+
+    @Test("two email-only participants who share a local part stay two chips")
+    func emailParticipantsSharingLocalPartStaySeparate() {
+        var store = LiveMeetingSpeakerStore()
+        let participants = ["pat@example.com", "pat@example.org"].enumerated().map {
+            MeetingParticipant(
+                meetingID: 1,
+                participantIdentifier: "email:\($0.element)",
+                displayName: $0.element,
+                emailAddress: $0.element,
+                insertionOrder: $0.offset
+            )
+        }
+        store.syncParticipants(participants)
+
+        let titles = LiveSpeakerBarPresentation.build(store: store, participants: participants, diarizationStatus: .active(speakerCount: 1)).chips.map(\.title)
+        #expect(titles == ["You", "pat@example.com", "pat@example.org"])
+    }
+
     @Test("assigning and merging live clusters updates all past and future turns immediately")
     func assignAndMergeClusters() throws {
         var store = LiveMeetingSpeakerStore()

@@ -118,6 +118,33 @@ extension MuesliController {
         }
     }
 
+    /// Takes someone who has not spoken off the live speaker bar, and off the meeting when they
+    /// were saved as a participant. The store entry goes first so the chip disappears at once.
+    func removeLiveParticipant(meetingID: Int64, entryID: String?, participantIdentifier: String?) {
+        let removed = entryID.flatMap { appState.liveMeetingSpeakerStore.removeUnspokenEntry($0) }
+        if entryID != nil, removed == nil { return }
+        guard let identifier = participantIdentifier ?? removed?.participantIdentifier else { return }
+        appState.liveMeetingParticipants.removeAll { $0.participantIdentifier == identifier }
+        Task { @MainActor [weak self] in
+            do {
+                try await self?.removeMeetingParticipant(meetingID: meetingID, participantIdentifier: identifier)
+                self?.dropUnspokenLiveEntry(participantIdentifier: identifier)
+            } catch {
+                fputs("[speakers] meeting \(meetingID): could not remove participant: \(error.localizedDescription)\n", stderr)
+                self?.refreshLiveSpeakerDirectory(meetingID: meetingID)
+            }
+        }
+    }
+
+    /// A directory refresh that read the participants before the removal and lands before it
+    /// finishes can sync them back in. (One that lands later still can: refreshes carry no
+    /// generation, a pre-existing gap.)
+    private func dropUnspokenLiveEntry(participantIdentifier: String) {
+        let store = appState.liveMeetingSpeakerStore
+        guard let entry = store.entries.first(where: { $0.participantIdentifier == participantIdentifier }) else { return }
+        appState.liveMeetingSpeakerStore.removeUnspokenEntry(entry.id)
+    }
+
     func assignLiveSpeaker(clusterID: String, selection: SpeakerPickerSelection) {
         let target: LiveSpeakerTarget
         if let mergeCluster = selection.mergeClusterLabel {
