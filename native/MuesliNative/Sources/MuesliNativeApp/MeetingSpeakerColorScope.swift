@@ -15,6 +15,8 @@ struct MeetingSpeakerColorScope: ViewModifier {
     /// Keyed by meeting: the detail view keeps this state when it switches meetings, and a load
     /// for the previous meeting can finish after the switch.
     @State private var savedByMeeting: [Int64: [String]] = [:]
+    /// Only the newest load may write, so an earlier read that finishes last cannot win.
+    @State private var latestLoad = 0
     @State private var roster = SpeakerColorRoster()
 
     func body(content: Content) -> some View {
@@ -46,9 +48,12 @@ struct MeetingSpeakerColorScope: ViewModifier {
 
     private func reloadSavedNames() async {
         let meetingID = meetingID
+        latestLoad += 1
+        let load = latestLoad
         async let participants = (try? controller.meetingParticipants(meetingID: meetingID)) ?? []
         async let speakers = (try? controller.meetingSpeakers(meetingID: meetingID)) ?? []
         let names = await participants.map(Self.participantName) + speakers.map { $0.profileName ?? $0.label }
+        guard load == latestLoad else { return }
         savedByMeeting[meetingID] = names
     }
 

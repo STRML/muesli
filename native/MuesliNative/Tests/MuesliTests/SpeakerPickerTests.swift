@@ -255,6 +255,13 @@ struct SpeakerPickerTests {
         #expect(forward == respelled)
     }
 
+    @Test("an email-only name and its compact form get the same color")
+    func rosterTreatsEmailAsItsLocalPart() {
+        let roster = SpeakerColorRoster(names: ["pat@example.com", "Dana Chen"])
+        #expect(roster.color(for: "Pat") == roster.color(for: "pat@example.com"))
+        #expect(SpeakerColorPalette.swatchIndices(for: ["pat@example.com", "pat"]).count == 1)
+    }
+
     @Test("past eight people every name still gets a color, and You and Others keep theirs")
     func rosterBeyondPalette() {
         let names = (1...12).map { "Person \($0)" }

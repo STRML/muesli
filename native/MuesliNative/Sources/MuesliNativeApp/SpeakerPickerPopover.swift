@@ -156,8 +156,12 @@ enum SpeakerColorPalette {
         return swatches[indices[key] ?? preferredIndex(forNormalized: key)]
     }
 
+    /// An email-only name ("pat@example.com") and its compact form ("pat") are one person on
+    /// screen, so they share a key.
     private static func normalized(_ speaker: String) -> String {
-        speaker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = speaker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let at = key.firstIndex(of: "@"), at != key.startIndex else { return key }
+        return String(key[..<at])
     }
 
     private static func fixedColor(forNormalized key: String) -> Color? {

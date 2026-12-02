@@ -122,6 +122,7 @@ extension MuesliController {
     /// were saved as a participant. The store entry goes first so the chip disappears at once.
     func removeLiveParticipant(meetingID: Int64, entryID: String?, participantIdentifier: String?) {
         let removed = entryID.flatMap { appState.liveMeetingSpeakerStore.removeUnspokenEntry($0) }
+        if entryID != nil, removed == nil { return }
         guard let identifier = participantIdentifier ?? removed?.participantIdentifier else { return }
         appState.liveMeetingParticipants.removeAll { $0.participantIdentifier == identifier }
         Task { @MainActor [weak self] in
@@ -130,11 +131,14 @@ extension MuesliController {
                 self?.dropUnspokenLiveEntry(participantIdentifier: identifier)
             } catch {
                 fputs("[speakers] meeting \(meetingID): could not remove participant: \(error.localizedDescription)\n", stderr)
+                self?.refreshLiveSpeakerDirectory(meetingID: meetingID)
             }
         }
     }
 
-    /// A directory refresh that read the participants before the removal can sync them back in.
+    /// A directory refresh that read the participants before the removal and lands before it
+    /// finishes can sync them back in. (One that lands later still can: refreshes carry no
+    /// generation, a pre-existing gap.)
     private func dropUnspokenLiveEntry(participantIdentifier: String) {
         let store = appState.liveMeetingSpeakerStore
         guard let entry = store.entries.first(where: { $0.participantIdentifier == participantIdentifier }) else { return }
