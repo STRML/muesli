@@ -204,7 +204,7 @@ struct UISnapshotTests {
             width: 640, height: 400, name: "13-transcript-bubbles")
     }
 
-    @Test("live speaker bar: one meeting's people get distinct colors")
+    @Test("live speaker bar: hash-only colors next to the meeting roster's colors")
     func liveSpeakerBarColors() throws {
         var store = LiveMeetingSpeakerStore()
         _ = store.appendTurn(source: "You", startSeconds: 0, endSeconds: 1, timestampLabel: "10:00:00", liveClusterID: "You", text: "Hi")

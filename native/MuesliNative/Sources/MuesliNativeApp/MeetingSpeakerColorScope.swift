@@ -12,7 +12,9 @@ struct MeetingSpeakerColorScope: ViewModifier {
     let controller: MuesliController
     let appState: AppState
 
-    @State private var savedNames: [String] = []
+    /// Keyed by meeting: the detail view keeps this state when it switches meetings, and a load
+    /// for the previous meeting can finish after the switch.
+    @State private var savedByMeeting: [Int64: [String]] = [:]
     @State private var roster = SpeakerColorRoster()
 
     func body(content: Content) -> some View {
@@ -27,6 +29,10 @@ struct MeetingSpeakerColorScope: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: .meetingSpeakersDidChange)) { reload(on: $0) }
     }
 
+    private var savedNames: [String] {
+        savedByMeeting[meetingID] ?? []
+    }
+
     private var liveNames: [String] {
         guard appState.liveMeetingTranscriptOwnerID == meetingID else { return [] }
         let speakers = appState.liveMeetingSpeakerStore.entries.filter { !$0.isSelf }.map(\.displayName)
@@ -39,9 +45,11 @@ struct MeetingSpeakerColorScope: ViewModifier {
     }
 
     private func reloadSavedNames() async {
+        let meetingID = meetingID
         async let participants = (try? controller.meetingParticipants(meetingID: meetingID)) ?? []
         async let speakers = (try? controller.meetingSpeakers(meetingID: meetingID)) ?? []
-        savedNames = await participants.map(Self.participantName) + speakers.map { $0.profileName ?? $0.label }
+        let names = await participants.map(Self.participantName) + speakers.map { $0.profileName ?? $0.label }
+        savedByMeeting[meetingID] = names
     }
 
     private static func participantName(_ participant: MeetingParticipant) -> String {

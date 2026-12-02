@@ -84,7 +84,25 @@ struct LiveMeetingSpeakerStateTests {
         store.syncParticipants([participant])
 
         let titles = LiveSpeakerBarPresentation.build(store: store, participants: [participant], diarizationStatus: .active(speakerCount: 1)).chips.map(\.title)
-        #expect(titles == ["You", "pat"])
+        #expect(titles == ["You", "pat@example.com"])
+    }
+
+    @Test("two email-only participants who share a local part stay two chips")
+    func emailParticipantsSharingLocalPartStaySeparate() {
+        var store = LiveMeetingSpeakerStore()
+        let participants = ["pat@example.com", "pat@example.org"].enumerated().map {
+            MeetingParticipant(
+                meetingID: 1,
+                participantIdentifier: "email:\($0.element)",
+                displayName: $0.element,
+                emailAddress: $0.element,
+                insertionOrder: $0.offset
+            )
+        }
+        store.syncParticipants(participants)
+
+        let titles = LiveSpeakerBarPresentation.build(store: store, participants: participants, diarizationStatus: .active(speakerCount: 1)).chips.map(\.title)
+        #expect(titles == ["You", "pat@example.com", "pat@example.org"])
     }
 
     @Test("assigning and merging live clusters updates all past and future turns immediately")

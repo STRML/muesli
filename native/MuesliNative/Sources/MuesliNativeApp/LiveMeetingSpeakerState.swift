@@ -467,10 +467,7 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
     /// duplicating existing entries or overwriting custom speaker assignments.
     mutating func syncParticipants(_ participants: [MeetingParticipant]) {
         for participant in participants {
-            let trimmed = MeetingContactIdentity.compactDisplayName(
-                participant.displayName,
-                emailAddress: participant.emailAddress
-            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = participant.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             guard (try? DictationStore.validatedSpeakerName(trimmed)) != nil else { continue }
             if !isInPerson && trimmed.caseInsensitiveCompare("You") == .orderedSame { continue }
