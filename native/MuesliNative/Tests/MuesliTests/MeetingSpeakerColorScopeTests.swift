@@ -68,10 +68,51 @@ struct MeetingSpeakerColorScopeTests {
         #expect(box.roster == savedRoster, "\(String(describing: box.roster))")
 
         appState.liveMeetingTranscriptOwnerID = meetingID
-        _ = try appState.liveMeetingSpeakerStore.addSpeaker(name: "Frankie Okafor")
+        let typo = try appState.liveMeetingSpeakerStore.addSpeaker(name: "Frankie Okafor")
         let liveRoster = savedRoster.extended(with: ["Frankie Okafor"])
         #expect(liveRoster != savedRoster)
         try await pump(hosting) { box.roster == liveRoster }
         #expect(box.roster == liveRoster, "\(String(describing: box.roster))")
+
+        // Removing an unspoken entry frees its swatch while keeping existing people on theirs.
+        #expect(appState.liveMeetingSpeakerStore.removeUnspokenEntry(typo.id) != nil)
+        try await pump(hosting) { box.roster == savedRoster }
+        #expect(box.roster == savedRoster, "\(String(describing: box.roster))")
+    }
+
+    @Test("two email-only participants sharing a local part keep distinct colors in the scope")
+    func scopeSeparatesEmailsSharingLocalPart() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("speaker-color-emails-\(UUID())")
+        let store = DictationStore(databaseURL: directory.appendingPathComponent("test.db"))
+        try store.migrateIfNeeded()
+        let meetingID = try store.createLiveMeeting(title: "Email call", calendarEventID: nil, startTime: Date())
+        for email in ["pat@example.com", "pat@example.org"] {
+            try store.attachMeetingParticipant(
+                meetingID: meetingID,
+                participant: MeetingParticipantDraft(
+                    participantIdentifier: "email:\(email)",
+                    displayName: email,
+                    emailAddress: email
+                )
+            )
+        }
+        let controller = MuesliController(
+            runtime: RuntimePaths(repoRoot: directory, menuIcon: nil, appIcon: nil, bundlePath: nil),
+            dictationStore: store,
+            configStore: makeTestConfigStore(supportDirectory: directory)
+        )
+        let box = RosterBox()
+        let view = RosterProbe(box: box)
+            .modifier(MeetingSpeakerColorScope(meetingID: meetingID, controller: controller, appState: controller.appState))
+        let hosting = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        hosting.frame = NSRect(x: 0, y: 0, width: 40, height: 40)
+
+        let expected = SpeakerColorRoster(names: ["pat@example.com", "pat@example.org"])
+        try await pump(hosting) { box.roster == expected }
+        let roster = try #require(box.roster)
+        #expect(roster.color(for: "pat@example.com") != roster.color(for: "pat@example.org"))
     }
 }
