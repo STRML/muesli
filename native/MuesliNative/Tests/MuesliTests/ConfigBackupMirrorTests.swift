@@ -388,4 +388,39 @@ extension ConfigStoreTests {
         let legacy = try JSONDecoder().decode(AppConfig.self, from: Data("{}".utf8))
         #expect(!legacy.customWordsClearedByUser)
     }
+
+    @Test("backup: accepting a shortcut upgrade clears customWordsClearedByUser and updates the mirror")
+    @MainActor
+    func resolveShortcutUpgradeResetsClearedByUser() throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try FileManager.default.createDirectory(at: h.supportDirectory, withIntermediateDirectories: true)
+        let db = DictationStore(databaseURL: h.supportDirectory.appendingPathComponent("test.db"))
+        try db.migrateIfNeeded()
+        var initial = AppConfig()
+        let word = CustomWord(word: "sam@example.com", aliases: ["my email"], kind: .vocabulary)
+        initial.customWords = [word]
+        initial.customWordsClearedByUser = true
+        let suggestion = ShortcutUpgradeSuggestion(
+            wordID: word.id,
+            trigger: "my email",
+            expansion: "sam@example.com",
+            createdFromPair: true
+        )
+        initial.shortcutUpgradeSuggestions = [suggestion]
+        #expect(h.store.save(initial))
+
+        let controller = MuesliController(
+            runtime: RuntimePaths(repoRoot: h.supportDirectory, menuIcon: nil, appIcon: nil, bundlePath: nil),
+            dictationStore: db,
+            configStore: h.store
+        )
+        #expect(controller.config.customWordsClearedByUser)
+
+        controller.resolveShortcutUpgradeSuggestion(suggestion, addShortcut: true)
+        #expect(!controller.config.customWordsClearedByUser)
+        #expect(h.mirror.storedUserWords().contains {
+            $0.kind == .shortcut && $0.word == "my email" && $0.replacement == "sam@example.com"
+        })
+    }
 }
