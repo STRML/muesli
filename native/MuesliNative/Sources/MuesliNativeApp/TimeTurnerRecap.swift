@@ -202,10 +202,11 @@ enum TimeTurnerRecap {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func sourcesAreCurrent(_ sources: [TimeTurnerRecapSource], root: URL?, databaseURL: URL) throws -> Bool {
+    /// Pass `excludePrivateMeetings` before sources reach a backend not trusted with private meetings.
+    static func sourcesAreCurrent(_ sources: [TimeTurnerRecapSource], root: URL?, databaseURL: URL, excludePrivateMeetings: Bool = false) throws -> Bool {
         try MuesliHistoryAccess(databaseURL: databaseURL, screenRoot: root).areCurrent(
             captures: sources.compactMap(\.capture), meetings: sources.compactMap(\.meeting),
-            history: sources.compactMap(\.history))
+            history: sources.compactMap(\.history), excludePrivateMeetings: excludePrivateMeetings)
     }
 }
 
@@ -295,6 +296,7 @@ final class TimeTurnerRecapModel {
                   template: MuesliHistoryTask = .dailyRecap, query: String = "", skillPrompt: String? = nil, meetingScope: MeetingChatScope? = nil,
                   force: Bool = false, continueAfterNavigation: Bool = false) {
         let config = config.timeTurnerGenerationConfig
+        let excludePrivate = !PrivateMeetingPolicy.allowsBackend(config)
         cancel()
         error = nil; reused = false
         guard let interval = selection?.interval ?? Calendar.current.dateInterval(of: .day, for: day) else { return }
@@ -338,7 +340,8 @@ final class TimeTurnerRecapModel {
                 let budget = runtime.budget
                 let packet = try await Task.detached(priority: .utility) {
                     let access = MuesliHistoryAccess(databaseURL: databaseURL, screenRoot: root)
-                    let sampled = try access.sample(interval: interval, kinds: Set(TimeTurnerRecapInput.selected(config)), query: query, meetingScope: meetingScope)
+                    let sampled = try access.sample(interval: interval, kinds: Set(TimeTurnerRecapInput.selected(config)), query: query, meetingScope: meetingScope,
+                        excludePrivateMeetings: excludePrivate)
                     var packet = try TimeTurnerRecap.packet(captures: captures ?? sampled.captures, passages: sampled.meetings,
                         history: sampled.history, interval: interval, config: config, contextBudget: budget)
                     if savesRecap {
@@ -360,7 +363,7 @@ final class TimeTurnerRecapModel {
                     }.value
                     if !force, let cached = available.first(where: { $0.inputFingerprint == fingerprint }),
                        try await Task.detached(priority: .utility, operation: {
-                           try TimeTurnerRecap.sourcesAreCurrent(cached.sources, root: root, databaseURL: databaseURL)
+                           try TimeTurnerRecap.sourcesAreCurrent(cached.sources, root: root, databaseURL: databaseURL, excludePrivateMeetings: excludePrivate)
                        }).value {
                         guard let self, self.attempt == token, !Task.isCancelled else { return nil }
                         self.apply(cached); self.versions = available; self.reused = true; self.isGenerating = false
@@ -375,14 +378,14 @@ final class TimeTurnerRecapModel {
                     query: skillPrompt ?? query, search: search, sourcesChanged: { acceptedSources = $0 }) {
                     let sources = acceptedSources
                     let valid = try await Task.detached(priority: .utility) {
-                        try TimeTurnerRecap.sourcesAreCurrent(sources, root: root, databaseURL: databaseURL)
+                        try TimeTurnerRecap.sourcesAreCurrent(sources, root: root, databaseURL: databaseURL, excludePrivateMeetings: excludePrivate)
                     }.value
                     guard valid else { throw TimeTurnerRecapError.changedSources }
                 }
                 try Task.checkCancellation()
                 let finalSources = acceptedSources
                 let stillValid = try await Task.detached(priority: .utility) {
-                    try TimeTurnerRecap.sourcesAreCurrent(finalSources, root: root, databaseURL: databaseURL)
+                    try TimeTurnerRecap.sourcesAreCurrent(finalSources, root: root, databaseURL: databaseURL, excludePrivateMeetings: excludePrivate)
                 }.value
                 guard stillValid else { throw TimeTurnerRecapError.changedSources }
                 try Task.checkCancellation()
@@ -401,14 +404,14 @@ final class TimeTurnerRecapModel {
                 // Retry only reconciliation after inventory drift, never paid evidence generation.
                 for retry in 0..<3 {
                     let taskContext = try await Task.detached(priority: .utility) {
-                        hasActions ? try TimeTurnerRecapStore(databaseURL: databaseURL).taskContext(root: root, databaseURL: databaseURL) : []
+                        hasActions ? try TimeTurnerRecapStore(databaseURL: databaseURL).taskContext(root: root, databaseURL: databaseURL, excludePrivateMeetings: excludePrivate) : []
                     }.value
                     let reconciled = try await TimeTurnerTaskReconciliation.reconcile(result, tasks: taskContext,
                         config: config, runtime: runtime) {
                         try Task.checkCancellation()
                         guard ContentPrivacy.shared.permits(privacy) else { throw ContentPrivacy.Failure.ephemeralContent }
                         let valid = try await Task.detached(priority: .utility) {
-                            try TimeTurnerRecap.sourcesAreCurrent(finalSources, root: root, databaseURL: databaseURL)
+                            try TimeTurnerRecap.sourcesAreCurrent(finalSources, root: root, databaseURL: databaseURL, excludePrivateMeetings: excludePrivate)
                         }.value
                         guard valid else { throw TimeTurnerRecapError.changedSources }
                     }

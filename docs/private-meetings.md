@@ -10,7 +10,7 @@ have said that a specific service may receive it.
 | Meeting summary and title generation | Skipped unless the selected backend is allowed for private meetings. The transcript is kept and the meeting shows why no summary was made. |
 | Ask Meetings (chat) | Excluded from retrieval, search, browse and read tools, even when attached explicitly. A chat whose earlier answers cite a private meeting refuses to continue on a backend that is not allowed. |
 | Auto-export | Never written. In "keep notes up to date" mode, an exported note is removed when the meeting becomes private. |
-| `muesli-cli` | `meetings list` and `meetings get` return the title and timing with `isPrivate: true` and no transcript, notes, audio paths or context. `meetings update-notes` refuses. |
+| `muesli-cli` | `meetings list` and `meetings get` return the title and timing with `isPrivate: true` and no transcript, notes, audio paths or context. `meetings update-notes` refuses. `history sample` and `history read` omit private meetings and saved chats about them. |
 | iCloud sync | Not uploaded. A deletion still syncs, so a copy that was uploaded earlier is removed when you delete the meeting. |
 
 Copying text and exporting by hand are explicit actions and are not blocked.

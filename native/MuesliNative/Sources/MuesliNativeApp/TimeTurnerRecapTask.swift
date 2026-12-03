@@ -79,6 +79,10 @@ enum TimeTurnerRecapTask {
                 let current = currentPacket()
                 if let search, let history = current.sources.first(where: { $0.id == request.source })?.history, history.textIsTruncated {
                     return try await Task.detached(priority: .utility) {
+                        if search.excludesPrivateMeetings, history.kind == .chat,
+                           try DictationStore(databaseURL: search.access.databaseURL, readOnly: true).privateChatSessionIDs().contains(history.id) {
+                            throw TimeTurnerRecapError.changedSources
+                        }
                         guard let original = try MuesliHistoryReader(databaseURL: search.access.databaseURL)
                             .read(kind: history.kind, id: history.id, fullText: true), original.revision == history.revision
                         else { throw TimeTurnerRecapError.changedSources }

@@ -427,6 +427,7 @@ case "${shard}" in
       PrivateMeetingExportTests
       PrivateMeetingPolicyTests
       PrivateMeetingsStoreTests
+      TimeTurnerRecapPrivateMeetingTests
       MeetingTitleLayoutTests
       # Builds offscreen NSPanels; kept out of core's concurrent NSApp.windows
       # pointer-interaction suite.

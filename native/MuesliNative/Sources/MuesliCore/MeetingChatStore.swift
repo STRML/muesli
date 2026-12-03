@@ -308,16 +308,23 @@ public struct MeetingChatStore: Sendable {
                 case "chat":
                     if privateChatSessionIDs.contains(sourceID) { return true }
                 case "recap":
-                    if !privateMeetingIDs.isEmpty {
+                    if !privateMeetingIDs.isEmpty || !privateChatSessionIDs.isEmpty {
                         struct RecapBody: Decodable {
-                            struct Source: Decodable { let meeting: MeetingChatCitation? }
+                            struct Source: Decodable {
+                                let meeting: MeetingChatCitation?
+                                let history: MuesliHistorySource?
+                            }
                             let sources: [Source]
                         }
                         let hasRecapTable = !(try MeetingChatSQL.rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='time_turner_recaps'", db: db) { _ in true }).isEmpty
                         if hasRecapTable,
                            let body = try MeetingChatSQL.rows("SELECT body FROM time_turner_recaps WHERE day_key=?", [.text(sourceID)], db: db, map: { MeetingChatSQL.text($0, 0) }).first,
                            let recap = try? JSONDecoder().decode(RecapBody.self, from: Data(body.utf8)),
-                           recap.sources.contains(where: { $0.meeting.map { privateMeetingIDs.contains($0.meetingID) } == true }) {
+                           recap.sources.contains(where: { source in
+                               if let meeting = source.meeting, privateMeetingIDs.contains(meeting.meetingID) { return true }
+                               if let history = source.history, history.kind == .chat, privateChatSessionIDs.contains(history.id) { return true }
+                               return false
+                           }) {
                             return true
                         }
                     }

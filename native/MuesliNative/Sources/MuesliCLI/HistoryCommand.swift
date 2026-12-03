@@ -42,7 +42,7 @@ struct HistorySample: ParsableCommand {
         // remains an error; don't turn a permission/corruption failure into absence.
         let screen = FileManager.default.fileExists(atPath: root.appendingPathComponent("catalog.sqlite").path) ? root : nil
         let packet = try MuesliHistoryAccess(databaseURL: context.databaseURL, screenRoot: screen)
-            .sample(interval: .init(start: start, end: end), kinds: kinds, query: query)
+            .sample(interval: .init(start: start, end: end), kinds: kinds, query: query, excludePrivateMeetings: true)
         emitSuccess(command: "muesli-cli history sample", data: packet, dbPath: context.databaseURL, dateEncodingStrategy: historyDateEncoding)
     }
     static func date(_ value: String) throws -> Date {
@@ -73,10 +73,19 @@ struct HistoryRead: ParsableCommand {
             throw CLIError.invalidInput("Choose dictations, commands, quill, cotypist, chat or vidshots.")
         }
         let context = CLIContext(options: global)
-        guard let source = try MuesliHistoryReader(databaseURL: context.databaseURL).read(kind: kind, id: id) else {
+        guard let source = try Self.readSource(kind: kind, id: id, databaseURL: context.databaseURL) else {
             throw CLIError.notFound("Source is missing, deleted, or no longer valid.")
         }
         emitSuccess(command: "muesli-cli history read", data: source, dbPath: context.databaseURL, dateEncodingStrategy: historyDateEncoding)
+    }
+
+    /// Reads a non-meeting history source for CLI callers, withholding saved chats about private meetings.
+    static func readSource(kind: MuesliHistoryKind, id: String, databaseURL: URL) throws -> MuesliHistorySource? {
+        if kind == .chat {
+            let privateChats = try DictationStore(databaseURL: databaseURL, readOnly: true).privateChatSessionIDs()
+            if privateChats.contains(id) { return nil }
+        }
+        return try MuesliHistoryReader(databaseURL: databaseURL).read(kind: kind, id: id)
     }
 }
 

@@ -398,7 +398,7 @@ actor ChatLibraryTools {
             return .init(title: row.source, text: row.text, dependencies: ref("capture"))
         case .recap:
             guard let row = try TimeTurnerRecapStore(databaseURL: db, readOnly: true).load(key: hit.id),
-                try TimeTurnerRecap.sourcesAreCurrent(row.sources, root: root, databaseURL: db)
+                try TimeTurnerRecap.sourcesAreCurrent(row.sources, root: root, databaseURL: db, excludePrivateMeetings: excludePrivate)
             else { return nil }
             let dependencies: [ChatHistoryDependency] = row.sources.compactMap { source in
                 if let c = source.capture { return .init(kind: "capture", id: c.id, parent: c.id) }
@@ -406,10 +406,6 @@ actor ChatLibraryTools {
                 return nil
             }
             let meetings = row.sources.compactMap { $0.meeting.map { MeetingChatDependency(meetingID: $0.meetingID, revision: $0.revision) } }
-            if excludePrivate, !meetings.isEmpty {
-                let privateIDs = try rows.privateMeetingIDs()
-                if meetings.contains(where: { privateIDs.contains($0.meetingID) }) { return nil }
-            }
             return .init(
                 title: "Daily recap", text: TimeTurnerRecap.plainText(row.insights), dependencies: ref("recap") + dependencies,
                 meetings: meetings)

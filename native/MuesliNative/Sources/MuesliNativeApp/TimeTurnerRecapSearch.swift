@@ -8,6 +8,9 @@ struct TimeTurnerRecapSearch: Sendable {
     let config: AppConfig
     let meetingScope: MeetingChatScope?
 
+    /// Same rule as Ask Meetings: private content reaches only a trusted backend.
+    var excludesPrivateMeetings: Bool { !PrivateMeetingPolicy.allowsBackend(config) }
+
     private var optionalKinds: [GlobalSearchKind: MuesliHistoryKind] {
         let mapping: [GlobalSearchKind: MuesliHistoryKind] = [
             .meeting: .meetings, .dictation: .dictations, .command: .commands,
@@ -60,13 +63,14 @@ struct TimeTurnerRecapSearch: Sendable {
                 phrase: query.phrase, from: interval.start.addingTimeInterval(-0.001),
                 until: interval.end.addingTimeInterval(0.001), app: nil, after: nil, limit: 10)
             let reader = try MuesliHistoryReader(databaseURL: access.databaseURL)
-            history = try ids.compactMap { hit in
+            let matches = try ids.compactMap { hit -> MuesliHistorySource? in
                 guard let record = try reader.read(kind: kind, id: hit.id, fullText: true),
                       record.date >= interval.start, record.date < interval.end,
                       (record.text + "\n" + record.title).localizedCaseInsensitiveContains(query.phrase) else { return nil }
                 // Save only the bounded, revisioned quote used by ordinary recaps.
                 return try reader.read(kind: kind, id: hit.id).flatMap { $0.revision == record.revision ? $0 : nil }
             }
+            history = excludesPrivateMeetings ? try access.withoutPrivateChats(matches) : matches
             captures = []
             passages = []
         case .meeting, .quill, .autoType:
@@ -74,7 +78,8 @@ struct TimeTurnerRecapSearch: Sendable {
             // whereas a global Quill or AutoType search result addresses a whole session.
             guard let kind else { throw MeetingChatHarnessError.toolProtocol }
             let scoped = MuesliHistoryAccess(databaseURL: access.databaseURL, screenRoot: nil)
-            let matches = try scoped.sample(interval: interval, kinds: [kind], query: query.phrase, meetingScope: meetingScope)
+            let matches = try scoped.sample(interval: interval, kinds: [kind], query: query.phrase, meetingScope: meetingScope,
+                excludePrivateMeetings: excludesPrivateMeetings)
             captures = []
             passages = matches.meetings
             history = matches.history
