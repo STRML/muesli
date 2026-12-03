@@ -5695,6 +5695,9 @@ public final class MuesliController: NSObject {
         guard config.shortcutUpgradeSuggestions.contains(suggestion) else { return }
         var next = config
         next.resolveShortcutUpgradeSuggestion(suggestion, addShortcut: addShortcut)
+        if addShortcut, !CustomWordDictionaryCodec.userWords(in: next.customWords).isEmpty {
+            next.customWordsClearedByUser = false
+        }
         guard configStore.save(next) else {
             appState.dictionaryFileMessage = "Couldn’t save your shortcut decision. Please try again."
             return
