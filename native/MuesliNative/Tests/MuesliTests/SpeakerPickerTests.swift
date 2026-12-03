@@ -279,6 +279,49 @@ struct SpeakerPickerTests {
         #expect(SpeakerColorPalette.swatchIndices(for: ["pat@example.com", "pat"]).count == 1)
     }
 
+    @Test("two email-only participants sharing a local part get distinct colors")
+    func rosterSeparatesEmailsSharingLocalPart() {
+        let roster = SpeakerColorRoster(names: ["pat@example.com", "pat@example.org"])
+        #expect(roster.color(for: "pat@example.com") != roster.color(for: "pat@example.org"))
+
+        let first = SpeakerColorRoster(names: ["pat@example.com"])
+        let joined = first.reconciled(with: ["pat@example.com", "pat@example.org"])
+        #expect(joined.color(for: "pat@example.com") == first.color(for: "pat@example.com"))
+        #expect(joined.color(for: "pat@example.com") != joined.color(for: "pat@example.org"))
+    }
+
+    @Test("reconciling frees swatches of renamed clusters and removed unspoken entries")
+    func rosterReconcileFreesRemovedAndRenamedSwatches() {
+        // Four generic speakers appear, then each is named: reconciling must free the retired
+        // "Speaker N" slots so a 5th live speaker never collides before all 8 swatches are in use.
+        let clusters = ["Speaker 1", "Speaker 2", "Speaker 3", "Speaker 4"]
+        let named = ["Alex Lindqvist", "Dana Hosie", "Frankie Chen", "Frankie Okafor"]
+        var roster = SpeakerColorRoster(names: clusters)
+        for index in clusters.indices {
+            let current = Array(named.prefix(index + 1)) + Array(clusters.dropFirst(index + 1))
+            roster = roster.reconciled(with: current)
+        }
+        let withFifth = roster.reconciled(with: named + ["Casey Hosie", "Dana Chen", "Gray Chen", "Blair Hosie"])
+        let colors = (named + ["Casey Hosie", "Dana Chen", "Gray Chen", "Blair Hosie"]).map { withFifth.color(for: $0) }
+        #expect(Set(colors).count == 8)
+        for name in named {
+            #expect(withFifth.color(for: name) == roster.color(for: name))
+        }
+
+        // Adding and removing unspoken typos must also free their swatches without moving active speakers.
+        var typoRoster = SpeakerColorRoster(names: named)
+        let typos = ["Typo A", "Typo B", "Typo C", "Typo D", "Typo E"]
+        for typo in typos {
+            typoRoster = typoRoster.reconciled(with: named + [typo])
+            typoRoster = typoRoster.reconciled(with: named)
+        }
+        let afterTypos = typoRoster.reconciled(with: named + ["Casey Hosie", "Dana Chen", "Gray Chen", "Blair Hosie"])
+        #expect(Set((named + ["Casey Hosie", "Dana Chen", "Gray Chen", "Blair Hosie"]).map { afterTypos.color(for: $0) }).count == 8)
+        for name in named {
+            #expect(afterTypos.color(for: name) == typoRoster.color(for: name))
+        }
+    }
+
     @Test("past eight people every name still gets a color, and You and Others keep theirs")
     func rosterBeyondPalette() {
         let names = (1...12).map { "Person \($0)" }

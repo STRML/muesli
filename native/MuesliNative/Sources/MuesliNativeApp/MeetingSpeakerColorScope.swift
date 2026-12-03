@@ -31,7 +31,7 @@ struct MeetingSpeakerColorScope: ViewModifier {
             .onChange(of: RosterInput(meetingID: meetingID, names: savedNames + liveNames), initial: true) { _, input in
                 let base = rosterMeetingID == input.meetingID ? roster : SpeakerColorRoster()
                 rosterMeetingID = input.meetingID
-                let next = base.extended(with: input.names)
+                let next = base.reconciled(with: input.names)
                 if next != roster { roster = next }
             }
             .task(id: meetingID) { await reloadSavedNames() }
@@ -66,6 +66,8 @@ struct MeetingSpeakerColorScope: ViewModifier {
     }
 
     private static func participantName(_ participant: MeetingParticipant) -> String {
-        MeetingContactIdentity.compactDisplayName(participant.displayName, emailAddress: participant.emailAddress)
+        let trimmed = participant.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return MeetingContactIdentity.compactDisplayName(participant.displayName, emailAddress: participant.emailAddress)
     }
 }

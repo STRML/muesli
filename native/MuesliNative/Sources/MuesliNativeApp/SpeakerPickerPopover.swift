@@ -139,13 +139,44 @@ enum SpeakerColorPalette {
 
     /// Like `swatchIndices(for:)`, but every key already in `existing` keeps its swatch and only
     /// new names are placed, so people already on screen never change color.
-    static func swatchIndices(for names: [String], keeping existing: [String: Int]) -> [String: Int] {
-        let keys = Set(names.map(normalized))
-            .filter { fixedColor(forNormalized: $0) == nil && existing[$0] == nil }
+    ///
+    /// When `pruningUnused` is true, keys no longer present in `names` are dropped first so
+    /// removed participants and renamed generic clusters (`"Speaker N"`) free their swatches.
+    static func swatchIndices(
+        for names: [String],
+        keeping existing: [String: Int],
+        pruningUnused: Bool = false
+    ) -> [String: Int] {
+        let rawIncoming = Set(names.map(normalized)).filter { fixedColor(forNormalized: $0) == nil }
+        let emailPool = pruningUnused ? rawIncoming : rawIncoming.union(existing.keys)
+        let uniqueEmailByLocal = uniqueEmails(from: emailsByLocalPart(in: emailPool))
+
+        // When only one email in the meeting has a given local part ("pat@example.com"), collapse
+        // its compact display form ("pat") onto the email key so every surface agrees, while still
+        // keeping distinct emails sharing a local part ("pat@example.com", "pat@example.org") apart.
+        func canonical(_ key: String) -> String {
+            if localPart(of: key) == nil, let email = uniqueEmailByLocal[key] {
+                return email
+            }
+            return key
+        }
+
+        let incomingKeys = Set(rawIncoming.map(canonical))
+        var indices: [String: Int] = [:]
+        for rawKey in existing.keys.sorted() {
+            guard let index = existing[rawKey] else { continue }
+            let key = canonical(rawKey)
+            if pruningUnused, !incomingKeys.contains(key) { continue }
+            if rawKey == key || indices[key] == nil {
+                indices[key] = index
+            }
+        }
+
+        var taken = Set(indices.values)
+        let newKeys = incomingKeys
+            .filter { indices[$0] == nil }
             .sorted()
-        var taken = Set(existing.values)
-        var indices = existing
-        for key in keys {
+        for key in newKeys {
             var index = preferredIndex(forNormalized: key)
             while taken.count < swatches.count, taken.contains(index) {
                 index = (index + 1) % swatches.count
@@ -161,15 +192,49 @@ enum SpeakerColorPalette {
         if let fixed = fixedColor(forNormalized: key) {
             return fixed
         }
-        return swatches[indices[key] ?? preferredIndex(forNormalized: key)]
+        if let direct = indices[key] {
+            return swatches[direct]
+        }
+        if localPart(of: key) == nil {
+            let uniqueByLocal = uniqueEmails(from: emailsByLocalPart(in: Set(indices.keys)))
+            if let email = uniqueByLocal[key], let matched = indices[email] {
+                return swatches[matched]
+            }
+        } else if let local = localPart(of: key),
+                  fixedColor(forNormalized: local) == nil,
+                  emailsByLocalPart(in: Set(indices.keys))[local] == nil,
+                  let matched = indices[local] {
+            return swatches[matched]
+        }
+        return swatches[preferredIndex(forNormalized: key)]
     }
 
-    /// An email-only name ("pat@example.com") and its compact form ("pat") are one person on
-    /// screen, so they share a key.
     private static func normalized(_ speaker: String) -> String {
-        let key = speaker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard let at = key.firstIndex(of: "@"), at != key.startIndex else { return key }
+        speaker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func localPart(of key: String) -> String? {
+        guard let at = key.firstIndex(of: "@"), at != key.startIndex else { return nil }
         return String(key[..<at])
+    }
+
+    private static func emailsByLocalPart(in keys: Set<String>) -> [String: Set<String>] {
+        var result: [String: Set<String>] = [:]
+        for key in keys {
+            guard let local = localPart(of: key), fixedColor(forNormalized: local) == nil else { continue }
+            result[local, default: []].insert(key)
+        }
+        return result
+    }
+
+    private static func uniqueEmails(from byLocal: [String: Set<String>]) -> [String: String] {
+        var result: [String: String] = [:]
+        for (local, emails) in byLocal where emails.count == 1 {
+            if let only = emails.first {
+                result[local] = only
+            }
+        }
+        return result
     }
 
     private static func fixedColor(forNormalized key: String) -> Color? {
@@ -214,6 +279,12 @@ struct SpeakerColorRoster: Equatable {
     /// cannot recolor the people already on screen.
     func extended(with names: [String]) -> SpeakerColorRoster {
         SpeakerColorRoster(indices: SpeakerColorPalette.swatchIndices(for: names, keeping: indices))
+    }
+
+    /// Reconciles the roster with the meeting's current names: everyone still present keeps their
+    /// swatch, while removed participants and retired cluster labels (`"Speaker N"`) free theirs.
+    func reconciled(with names: [String]) -> SpeakerColorRoster {
+        SpeakerColorRoster(indices: SpeakerColorPalette.swatchIndices(for: names, keeping: indices, pruningUnused: true))
     }
 
     func color(for speaker: String) -> Color {
