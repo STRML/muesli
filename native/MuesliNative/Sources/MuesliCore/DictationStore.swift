@@ -5345,9 +5345,13 @@ public final class DictationStore {
         // 3. History dependencies (sqlMeeting, recap, and transitive chat references).
         if try tableExists("meeting_chat_turns"), try tableExists("meeting_chat_history_dependencies") {
             var recapPrivateKeys: Set<String> = []
-            if !privateMeetings.isEmpty, try tableExists("time_turner_recaps") {
+            var recapChatEdges: [String: [String]] = [:]
+            if try tableExists("time_turner_recaps") {
                 struct RecapBody: Decodable {
-                    struct Source: Decodable { let meeting: MeetingChatCitation? }
+                    struct Source: Decodable {
+                        let meeting: MeetingChatCitation?
+                        let history: MuesliHistorySource?
+                    }
                     let sources: [Source]
                 }
                 var rStmt: OpaquePointer?
@@ -5360,9 +5364,15 @@ public final class DictationStore {
                           let bodyPtr = sqlite3_column_text(rStmt, 1) else { continue }
                     let key = String(cString: keyPtr)
                     let body = String(cString: bodyPtr)
-                    if let recap = try? JSONDecoder().decode(RecapBody.self, from: Data(body.utf8)),
-                       recap.sources.contains(where: { $0.meeting.map { privateMeetings.contains($0.meetingID) } == true }) {
+                    guard let recap = try? JSONDecoder().decode(RecapBody.self, from: Data(body.utf8)) else { continue }
+                    if recap.sources.contains(where: { $0.meeting.map { privateMeetings.contains($0.meetingID) } == true }) {
                         recapPrivateKeys.insert(key)
+                    }
+                    let chatIDs = recap.sources.compactMap { source in
+                        source.history?.kind == .chat ? source.history?.id : nil
+                    }
+                    if !chatIDs.isEmpty {
+                        recapChatEdges[key] = chatIDs
                     }
                 }
             }
@@ -5385,6 +5395,11 @@ public final class DictationStore {
                     if let mid = Int64(src), privateMeetings.contains(mid) { result.insert(sid) }
                 case "recap":
                     if recapPrivateKeys.contains(src) { result.insert(sid) }
+                    if let citedChats = recapChatEdges[src] {
+                        for citedChatID in citedChats {
+                            chatEdges.append((sid, citedChatID))
+                        }
+                    }
                 case "chat":
                     chatEdges.append((sid, src))
                 default: break

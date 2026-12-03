@@ -381,9 +381,27 @@ final class TimeTurnerRecapStore {
 
     /// Deleted task identities remain reconciliation context while their supporting
     /// recaps exist. Matching them cannot restore a deleted task or reminder.
-    func taskContext(root: URL?, databaseURL: URL) throws -> [TimeTurnerTaskContext] {
-        try todos(root: root, databaseURL: databaseURL, includeDeleted: true)
-            .map { .init(id: $0.id, title: $0.title, completed: $0.completed || $0.deleted) }
+    /// When `excludePrivateMeetings` is true, todos linked to recaps citing private
+    /// meetings or private chats are withheld without deleting those recaps.
+    func taskContext(root: URL?, databaseURL: URL, excludePrivateMeetings: Bool = false) throws -> [TimeTurnerTaskContext] {
+        let items = try todos(root: root, databaseURL: databaseURL, includeDeleted: true)
+        guard excludePrivateMeetings else {
+            return items.map { .init(id: $0.id, title: $0.title, completed: $0.completed || $0.deleted) }
+        }
+        var allowedByRecap: [String: Bool] = [:]
+        return try items.compactMap { item in
+            if allowedByRecap[item.recapKey] == nil {
+                if let recap = try load(key: item.recapKey) {
+                    allowedByRecap[item.recapKey] = try TimeTurnerRecap.sourcesAreCurrent(
+                        recap.sources, root: root, databaseURL: databaseURL, excludePrivateMeetings: true
+                    )
+                } else {
+                    allowedByRecap[item.recapKey] = false
+                }
+            }
+            guard allowedByRecap[item.recapKey] == true else { return nil }
+            return TimeTurnerTaskContext(id: item.id, title: item.title, completed: item.completed || item.deleted)
+        }
     }
 
     private func supportingSourcesExist(_ item: Todo, root: URL?, databaseURL: URL) throws -> Bool {
