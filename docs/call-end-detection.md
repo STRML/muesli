@@ -19,7 +19,7 @@ call ends                10 s grace            20 s remote silence
 
 - The call counts as lost when the tracker saw it during this recording and the latest observation no longer finds it.
 - The recording stops once the call has been lost for 10 s and no remote speech has been transcribed for 20 s. The user's own voice does not count as remote speech.
-- The scheduled-end popup ("Scheduled time ended") yields to the call tracker. It is skipped when the call is already lost, because the stop notice owns that moment.
+- The scheduled-end popup ("Scheduled time ended") yields to both active live transcription and the call tracker: it defers while live transcript activity arrived within the quiet period (45 s) and shows once quiet, and is skipped when the call is already lost because the stop notice owns that moment.
 
 ## Failure matrix
 
@@ -40,7 +40,7 @@ Each row is one scenario in `MeetingCallEndScenarioTests`. The IDs match the tes
 | E11 | A second room starts in the same browser after the first call ends | The first call counts as lost, the second room does not extend it | The second call keeps the first recording alive | Notice for the first |
 | E12 | The call app is on the muted-detection list | The controller skips the observation before the policy runs | Stops or alerts for an app the user muted | Nothing |
 | E13 | User stops manually during the grace period | Nothing fires afterward | A stale timer shows a second notice | Nothing |
-| E14 | Scheduled end passes while the call is live | The scheduled-end popup shows | Popup missing | "Scheduled time ended" |
+| E14 | Scheduled end passes while the call is live | Defers while live transcript activity is recent (< 45 s); shows once quiet | Fires mid-conversation or stays missing after silence | "Scheduled time ended" ("Still recording past scheduled end.") |
 | E15 | Scheduled end passes after the call was lost | No scheduled-end popup | Two alerts for one event, or the popup hides the stop notice | Only the stop notice |
 | E16 | Stop is already running when the decision fires | No second stop, no second notice | Two notices | One notice |
 | E17 | User dismissed the call-ended alert for this recording | Never stops | Overrides the user's choice | Nothing |

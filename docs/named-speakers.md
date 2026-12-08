@@ -8,9 +8,9 @@ recognizes the same voice in later meetings.
 1. **During a live meeting:** Click any `Speaker N` chip in the Live transcript (or the header strip) to assign an existing person or create a new one mid-call. Known voices with saved voiceprints are also matched automatically mid-call once enough audio accumulates.
 2. **After a meeting:** Open a meeting. The header strip shows `"N speakers"` next to People. Type a name for a speaker, or pick an existing person, and Save. The transcript lines change to `"Alex:"`.
 3. **Next meeting:** Record another meeting with the same person. If the voice matches, the transcript says `"Alex"`.
-4. **Backfill existing meetings:** Open **Manage Speakers** (from **Settings → Meetings → Saved speakers → Manage Speakers…**, or the People popover footer) and click **Learn voices from saved recordings** to extract voiceprints non-destructively from already-saved recordings.
+4. **Backfill existing meetings:** Open **Manage People…** (from **Settings → Meetings → Saved speakers → Manage People…**, or the Speakers popover footer) and click **Learn voices from saved recordings** to extract voiceprints non-destructively from already-saved recordings.
 
-Manage Speakers lists everyone with their voiceprint and meeting counts, with **Forget Voiceprints** (keeps the person, drops their voice data) and **Delete**.
+**Manage People…** (also accessible in **Meetings → People**) shows Contacts-style person cards with multiple emails, phone numbers, aliases, linked N:1 voiceprint profiles, and unified meetings. Connected duplicate records (e.g. a voice profile plus calendar/imported entries) group into a single row for 1-click N-way merge into the richest contact, reversible from **Merged people**. Each person card includes **Forget Voiceprints** (keeps the person, drops their voice data) and **Delete Voice Profile**.
 
 ## How matching works
 
