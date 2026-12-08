@@ -105,16 +105,26 @@ extension MuesliController {
         }
     }
 
-    func addLiveSpeaker(name: String, profileID: Int64? = nil, participantIdentifier: String? = nil) {
+    func addLiveSpeaker(
+        name: String,
+        profileID: Int64? = nil,
+        participantIdentifier: String? = nil,
+        personID: String? = nil
+    ) {
         guard let entry = try? appState.liveMeetingSpeakerStore.addSpeaker(
             name: name,
             profileID: profileID,
-            participantIdentifier: participantIdentifier
+            participantIdentifier: participantIdentifier,
+            personID: personID
         ) else {
             return
         }
         if entry.profileID == nil {
-            persistLiveSpeakerProfileIfNeeded(displayName: entry.displayName, entryID: entry.id)
+            persistLiveSpeakerProfileIfNeeded(
+                displayName: entry.displayName,
+                entryID: entry.id,
+                personID: entry.personID ?? personID
+            )
         }
     }
 
@@ -167,7 +177,11 @@ extension MuesliController {
         }
         syncLiveMeetingSpeakerTranscript()
         if entry.profileID == nil && !entry.isGenericCluster {
-            persistLiveSpeakerProfileIfNeeded(displayName: entry.displayName, entryID: entry.id)
+            persistLiveSpeakerProfileIfNeeded(
+                displayName: entry.displayName,
+                entryID: entry.id,
+                personID: entry.personID ?? selection.personID
+            )
         }
     }
 
@@ -180,7 +194,11 @@ extension MuesliController {
         }
         syncLiveMeetingSpeakerTranscript()
         if entry.profileID == nil && !entry.isGenericCluster {
-            persistLiveSpeakerProfileIfNeeded(displayName: entry.displayName, entryID: entry.id)
+            persistLiveSpeakerProfileIfNeeded(
+                displayName: entry.displayName,
+                entryID: entry.id,
+                personID: entry.personID ?? selection.personID
+            )
         }
     }
 
@@ -198,7 +216,11 @@ extension MuesliController {
                     if let merged = try? appState.liveMeetingSpeakerStore.renameEntry(entryID, to: destEntry.displayName) {
                         syncLiveMeetingSpeakerTranscript()
                         if merged.profileID == nil && !merged.isGenericCluster {
-                            persistLiveSpeakerProfileIfNeeded(displayName: merged.displayName, entryID: merged.id)
+                            persistLiveSpeakerProfileIfNeeded(
+                                displayName: merged.displayName,
+                                entryID: merged.id,
+                                personID: merged.personID ?? destEntry.personID
+                            )
                         }
                     }
                     return
@@ -216,12 +238,17 @@ extension MuesliController {
         appState.liveMeetingSpeakerStore.setEntryMetadata(
             entryID: updated.id,
             profileID: selection.profileID,
-            participantIdentifier: selection.participantIdentifier
+            participantIdentifier: selection.participantIdentifier,
+            personID: selection.personID
         )
         syncLiveMeetingSpeakerTranscript()
         let finalEntry = appState.liveMeetingSpeakerStore.entries.first(where: { $0.id == updated.id }) ?? updated
         if finalEntry.profileID == nil && !finalEntry.isGenericCluster {
-            persistLiveSpeakerProfileIfNeeded(displayName: finalEntry.displayName, entryID: finalEntry.id)
+            persistLiveSpeakerProfileIfNeeded(
+                displayName: finalEntry.displayName,
+                entryID: finalEntry.id,
+                personID: finalEntry.personID ?? selection.personID
+            )
         }
     }
 
@@ -236,7 +263,8 @@ extension MuesliController {
             addLiveSpeaker(
                 name: selection.name,
                 profileID: selection.profileID,
-                participantIdentifier: selection.participantIdentifier
+                participantIdentifier: selection.participantIdentifier,
+                personID: selection.personID
             )
         }
     }
@@ -277,6 +305,12 @@ extension MuesliController {
     }
 
     func assignPostCallSpeaker(meetingID: Int64, label: String, selection: SpeakerPickerSelection) async throws {
+        // Explicit `.savedProfiles` rows bind directly to that saved profile, while `.inMeeting`
+        // and `.knownPeople` directory rows carry `person:...` and enforce `nameOwnedByAnotherPerson`
+        // against unrelated namesakes.
+        let selectedPersonID: String? = selection.section == .savedProfiles
+            ? nil
+            : (selection.personID ?? selection.participantIdentifier.flatMap { $0.hasPrefix("person:") ? $0 : nil })
         let result: SpeakerAssignmentResult
         if let mergeTarget = selection.mergeClusterLabel {
             let trimmedTarget = mergeTarget.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -286,28 +320,30 @@ extension MuesliController {
                 }
             } else {
                 result = try await onSpeakerStore {
-                    try $0.assignSpeaker(meetingID: meetingID, label: label, name: selection.name, allowMerge: true)
+                    try $0.assignSpeaker(meetingID: meetingID, label: label, name: selection.name, allowMerge: true, personID: selectedPersonID)
                 }
             }
         } else {
             result = try await onSpeakerStore {
-                try $0.assignSpeaker(meetingID: meetingID, label: label, name: selection.name, allowMerge: true)
+                try $0.assignSpeaker(meetingID: meetingID, label: label, name: selection.name, allowMerge: true, personID: selectedPersonID)
             }
         }
         if result.transcriptRewritten { speakerIdentityDidRewriteTranscript() }
         NotificationCenter.default.post(name: .meetingSpeakersDidChange, object: meetingID)
+        NotificationCenter.default.post(name: .meetingParticipantsDidChange, object: meetingID)
     }
 
     private func liveSpeakerTarget(from selection: SpeakerPickerSelection) -> LiveSpeakerTarget {
         if let profileID = selection.profileID {
-            return .savedProfile(id: profileID, name: selection.name)
+            return .savedProfile(id: profileID, name: selection.name, personID: selection.personID)
         }
         if let participantIdentifier = selection.participantIdentifier {
-            return .participant(identifier: participantIdentifier, name: selection.name)
+            return .participant(identifier: participantIdentifier, name: selection.name, personID: selection.personID)
         }
         if !selection.isNewName,
            let existing = appState.liveMeetingSpeakerStore.entries.first(where: {
                !$0.isGenericCluster && !$0.isSelf &&
+               ($0.personID == nil || selection.personID == nil || $0.personID == selection.personID) &&
                $0.displayName.caseInsensitiveCompare(selection.name) == .orderedSame
            }) {
             return .existingEntry(id: existing.id)
@@ -315,13 +351,13 @@ extension MuesliController {
         return .newName(selection.name)
     }
 
-    private func persistLiveSpeakerProfileIfNeeded(displayName: String, entryID: String) {
+    private func persistLiveSpeakerProfileIfNeeded(displayName: String, entryID: String, personID: String? = nil) {
         let generation = liveMeetingTranscriptGeneration
         let ownerID = appState.liveMeetingTranscriptOwnerID
         Task { @MainActor [weak self] in
             guard let self else { return }
             guard let profile = try? await self.onSpeakerStore({
-                try $0.findOrCreateSpeakerProfile(name: displayName)
+                try $0.findOrCreateSpeakerProfile(name: displayName, personID: personID)
             }) else { return }
             if !self.appState.liveSpeakerProfiles.contains(where: { $0.id == profile.id }) {
                 self.appState.liveSpeakerProfiles.append(profile)
@@ -378,10 +414,17 @@ extension MuesliController {
     func forgetSpeakerVoiceprints(profileID: Int64, sourceMeetingID: Int64?) async throws {
         try await onSpeakerStore { try $0.forgetVoiceprints(profileID: profileID, sourceMeetingID: sourceMeetingID) }
         NotificationCenter.default.post(name: .meetingSpeakersDidChange, object: nil)
+        NotificationCenter.default.post(name: .meetingParticipantsDidChange, object: nil)
     }
 
     func deleteSpeakerProfile(id: Int64) async throws {
         try await onSpeakerStore { try $0.deleteSpeakerProfile(id: id) }
+        NotificationCenter.default.post(name: .meetingSpeakersDidChange, object: nil)
+        NotificationCenter.default.post(name: .meetingParticipantsDidChange, object: nil)
+    }
+
+    func notifyPeopleAndSpeakersChanged() {
+        NotificationCenter.default.post(name: .meetingParticipantsDidChange, object: nil)
         NotificationCenter.default.post(name: .meetingSpeakersDidChange, object: nil)
     }
 
@@ -628,7 +671,12 @@ extension MuesliController {
                     try DictationStore(databaseURL: databaseURL).savedVoiceprintProfiles()
                 }.value
                 savedProfiles = loaded.map {
-                    LiveVoiceprintProfile(id: $0.id, name: $0.name, voiceprints: $0.voiceprints)
+                    LiveVoiceprintProfile(
+                        id: $0.id,
+                        name: $0.name,
+                        voiceprints: $0.voiceprints,
+                        memberProfileIDs: $0.memberProfileIDs
+                    )
                 }
             } catch {
                 fputs("[speakers] live voiceprint profile load failed\n", stderr)
@@ -655,12 +703,19 @@ extension MuesliController {
             }
 
             var appliedCount = 0
+            var currentAssignedIDs = LiveVoiceprintCoordinator.activeAssignedProfileIDs(
+                in: self.appState.liveMeetingSpeakerStore
+            )
             for match in matches {
+                let groupIDs = savedProfiles.first(where: { $0.id == match.profileID })?.memberProfileIDs
+                    ?? [match.profileID]
+                guard groupIDs.isDisjoint(with: currentAssignedIDs) else { continue }
                 if self.appState.liveMeetingSpeakerStore.autoAssignCluster(
                     match.clusterID,
                     profileID: match.profileID,
                     name: match.name
                 ) {
+                    currentAssignedIDs.formUnion(groupIDs)
                     appliedCount += 1
                 }
             }

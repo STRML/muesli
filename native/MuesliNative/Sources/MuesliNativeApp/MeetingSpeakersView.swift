@@ -12,6 +12,7 @@ struct MeetingSpeakersView: View {
     @State private var profiles: [SpeakerProfileSummary] = []
     /// The meeting's participants: the invitees and the people read from the call.
     @State private var participantNames: [String] = []
+    @State private var meetingParticipantPeople: [MeetingParticipantDraft] = []
     @State private var knownPeople: [MeetingParticipantDraft] = []
     @State private var sampleQuotes: [String: String] = [:]
     @State private var editingSpeaker: MeetingSpeaker?
@@ -95,6 +96,7 @@ struct MeetingSpeakersView: View {
                 currentAssignedName: currentName,
                 sampleQuote: sampleQuotes[speaker.label],
                 inMeetingNames: participantNames,
+                inMeetingPeople: meetingParticipantPeople,
                 profiles: profiles,
                 knownPeople: knownPeople,
                 activeClusterLabels: speakers.map(\.label),
@@ -167,7 +169,16 @@ struct MeetingSpeakersView: View {
         do {
             let loadedSpeakers = try await controller.meetingSpeakers(meetingID: meetingID)
             let loadedProfiles = try await controller.speakerProfiles()
-            let loadedParticipants = ((try? await controller.meetingParticipants(meetingID: meetingID)) ?? []).map(\.displayName)
+            let loadedParticipantsRaw = (try? await controller.meetingParticipants(meetingID: meetingID)) ?? []
+            let loadedParticipants = loadedParticipantsRaw.map(\.displayName)
+            let loadedParticipantDrafts = loadedParticipantsRaw.map { participant in
+                MeetingParticipantDraft(
+                    participantIdentifier: participant.participantIdentifier,
+                    displayName: participant.displayName,
+                    emailAddress: participant.emailAddress,
+                    personID: participant.personID
+                )
+            }
             let loadedPeople = (try? await controller.globalSearchWorker.people(matching: "")) ?? []
             let transcript = controller.meeting(id: meetingID)?.rawTranscript ?? ""
             let quotes = SpeakerSampleQuoteExtractor.sampleQuotes(
@@ -177,6 +188,7 @@ struct MeetingSpeakersView: View {
             if loadedSpeakers != speakers { speakers = loadedSpeakers }
             if loadedProfiles != profiles { profiles = loadedProfiles }
             if loadedParticipants != participantNames { participantNames = loadedParticipants }
+            if loadedParticipantDrafts != meetingParticipantPeople { meetingParticipantPeople = loadedParticipantDrafts }
             if loadedPeople != knownPeople { knownPeople = loadedPeople }
             if quotes != sampleQuotes { sampleQuotes = quotes }
         } catch {
@@ -314,110 +326,29 @@ private struct MeetingSpeakerRow: View {
     }
 }
 
-/// "People" sheet: every saved speaker profile with counts, forget and delete actions.
+/// Unified "People" sheet opened from a meeting's "Manage People…" button:
+/// shows the voiceprint backfill banner alongside the unified Contacts-style directory.
 struct SpeakerProfilesView: View {
     let controller: MuesliController
 
     @Environment(\.dismiss) private var dismiss
-    @State private var profiles: [SpeakerProfileSummary] = []
-    @State private var pendingDelete: SpeakerProfileSummary?
-    @State private var errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
-            Text("People")
-                .font(MuesliTheme.title2())
-                .foregroundStyle(MuesliTheme.textPrimary)
-            Text("Voices muesli recognizes in meetings. Voiceprints are stored only on this Mac and are never synced.")
-                .font(MuesliTheme.callout())
-                .foregroundStyle(MuesliTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            backfillBanner
-            if profiles.isEmpty {
-                Text("No people yet. Name a speaker from a meeting's Speakers button.")
-                    .font(MuesliTheme.callout())
-                    .foregroundStyle(MuesliTheme.textSecondary)
-                    .frame(maxWidth: .infinity, minHeight: 80)
-            } else {
-                List(profiles) { profile in
-                    HStack(spacing: MuesliTheme.spacing8) {
-                        Circle()
-                            .fill(SpeakerColorPalette.color(for: profile.name))
-                            .frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(profile.name)
-                                .font(MuesliTheme.callout().weight(.medium))
-                                .foregroundStyle(MuesliTheme.textPrimary)
-                            Text(counts(profile))
-                                .font(MuesliTheme.caption())
-                                .foregroundStyle(MuesliTheme.textSecondary)
-                        }
-                        Spacer()
-                        Button {
-                            Task { await forget(profile) }
-                        } label: {
-                            Text("Forget Voiceprints")
-                                .font(MuesliTheme.caption())
-                                .padding(.horizontal, MuesliTheme.spacing8)
-                                .frame(height: 28)
-                        }
-                        .buttonStyle(.muesli(.secondary))
-                        .disabled(profile.voiceprintCount == 0)
-
-                        Button(role: .destructive) {
-                            pendingDelete = profile
-                        } label: {
-                            Text("Delete")
-                                .font(MuesliTheme.caption())
-                                .padding(.horizontal, MuesliTheme.spacing8)
-                                .frame(height: 28)
-                        }
-                        .buttonStyle(.muesli(.destructive))
-                    }
-                    .padding(.vertical, 2)
-                }
-                .frame(minHeight: 220)
+        ScrollView {
+            VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+                backfillBanner
+                PeopleDirectoryView(
+                    controller: controller,
+                    presentedAsSheet: true,
+                    onDismissSheet: { dismiss() }
+                )
             }
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(MuesliTheme.caption())
-                    .foregroundStyle(MuesliTheme.destructiveText)
-            }
-            HStack {
-                Spacer()
-                Button {
-                    dismiss()
-                } label: {
-                    Text("Done")
-                        .font(MuesliTheme.callout().weight(.semibold))
-                        .padding(.horizontal, MuesliTheme.spacing16)
-                        .frame(height: 30)
-                }
-                .buttonStyle(.muesli(.primary))
-                .keyboardShortcut(.defaultAction)
-            }
+            .padding(MuesliTheme.spacing20)
         }
-        .padding(MuesliTheme.spacing20)
-        .frame(width: 500)
+        .frame(minWidth: 680, idealWidth: 740, maxWidth: 880, minHeight: 580, idealHeight: 680, maxHeight: 820)
         .background(MuesliTheme.backgroundBase)
         .task {
             controller.refreshVoiceprintBackfillEligibility()
-            await reload()
-        }
-        .onChange(of: controller.appState.voiceprintBackfillState) { _, newState in
-            if case .finished = newState {
-                Task { await reload() }
-            }
-        }
-        .confirmationDialog(
-            "Delete \(pendingDelete?.name ?? "person")?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })
-        ) {
-            Button("Delete Person", role: .destructive) {
-                if let profile = pendingDelete { Task { await delete(profile) } }
-            }
-        } message: {
-            Text("Removes the person and every voiceprint. Names already written into transcripts stay.")
         }
     }
 
@@ -563,43 +494,5 @@ struct SpeakerProfilesView: View {
             return "Learned \(prints) from \(recordings)."
         }
         return "No new voiceprints found — speakers need at least 10s of speech in a saved recording."
-    }
-
-    private func counts(_ profile: SpeakerProfileSummary) -> String {
-        let prints: String
-        switch profile.voiceprintCount {
-        case 0: prints = "No voiceprint yet"
-        case 1: prints = "1 voiceprint"
-        default: prints = "\(profile.voiceprintCount) voiceprints"
-        }
-        let meetings = profile.meetingCount == 1 ? "1 meeting" : "\(profile.meetingCount) meetings"
-        return "\(prints) · \(meetings)"
-    }
-
-    private func reload() async {
-        do {
-            let loaded = try await controller.speakerProfiles()
-            if loaded != profiles { profiles = loaded }
-        } catch {
-            errorMessage = "People could not be loaded."
-        }
-    }
-
-    private func forget(_ profile: SpeakerProfileSummary) async {
-        do { try await controller.forgetSpeakerVoiceprints(profileID: profile.id, sourceMeetingID: nil) } catch {
-            errorMessage = error.localizedDescription
-        }
-        if case .idle = controller.appState.voiceprintBackfillState {
-            controller.refreshVoiceprintBackfillEligibility()
-        }
-        await reload()
-    }
-
-    private func delete(_ profile: SpeakerProfileSummary) async {
-        pendingDelete = nil
-        do { try await controller.deleteSpeakerProfile(id: profile.id) } catch {
-            errorMessage = error.localizedDescription
-        }
-        await reload()
     }
 }

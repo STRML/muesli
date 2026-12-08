@@ -24,6 +24,7 @@ struct LiveSpeakerEntry: Identifiable, Equatable, Sendable {
     var displayName: String
     var profileID: Int64?
     var participantIdentifier: String?
+    var personID: String? = nil
     var source: Source
     var clusterIDs: Set<String>
     let isSelf: Bool
@@ -46,8 +47,8 @@ struct LiveTranscriptTurn: Identifiable, Equatable, Sendable {
 /// Target selected by the user in a speaker picker or quick-add flow.
 enum LiveSpeakerTarget: Equatable, Sendable {
     case existingEntry(id: String)
-    case savedProfile(id: Int64, name: String)
-    case participant(identifier: String, name: String)
+    case savedProfile(id: Int64, name: String, personID: String? = nil)
+    case participant(identifier: String, name: String, personID: String? = nil)
     case newName(String)
 }
 
@@ -63,7 +64,24 @@ struct LiveSpeakerAssignmentRecord: Equatable, Sendable {
     let targetEntryID: String
     let displayName: String
     let profileID: Int64?
+    let personID: String?
     let intervals: [LiveSpeakerInterval]
+
+    init(
+        clusterID: String,
+        targetEntryID: String,
+        displayName: String,
+        profileID: Int64?,
+        personID: String? = nil,
+        intervals: [LiveSpeakerInterval]
+    ) {
+        self.clusterID = clusterID
+        self.targetEntryID = targetEntryID
+        self.displayName = displayName
+        self.profileID = profileID
+        self.personID = personID
+        self.intervals = intervals
+    }
 }
 
 struct LiveTurnOverrideRecord: Equatable, Sendable {
@@ -74,6 +92,27 @@ struct LiveTurnOverrideRecord: Equatable, Sendable {
     let targetEntryID: String
     let displayName: String
     let profileID: Int64?
+    let personID: String?
+
+    init(
+        turnID: UUID,
+        startSeconds: TimeInterval,
+        endSeconds: TimeInterval,
+        source: String,
+        targetEntryID: String,
+        displayName: String,
+        profileID: Int64?,
+        personID: String? = nil
+    ) {
+        self.turnID = turnID
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.source = source
+        self.targetEntryID = targetEntryID
+        self.displayName = displayName
+        self.profileID = profileID
+        self.personID = personID
+    }
 }
 
 struct LiveSpeakerReconciliationInput: Equatable, Sendable {
@@ -197,7 +236,8 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
     mutating func addSpeaker(
         name rawName: String,
         profileID: Int64? = nil,
-        participantIdentifier: String? = nil
+        participantIdentifier: String? = nil,
+        personID: String? = nil
     ) throws -> LiveSpeakerEntry {
         let name = try DictationStore.validatedSpeakerName(rawName)
         let source: LiveSpeakerEntry.Source = profileID != nil ? .savedProfile : (participantIdentifier != nil ? .participant : .manual)
@@ -205,6 +245,7 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
             displayName: name,
             profileID: profileID,
             participantIdentifier: participantIdentifier,
+            personID: personID,
             source: source
         )
     }
@@ -431,6 +472,9 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
         if entries[destinationIndex].participantIdentifier == nil {
             entries[destinationIndex].participantIdentifier = sourceEntry.participantIdentifier
         }
+        if entries[destinationIndex].personID == nil {
+            entries[destinationIndex].personID = sourceEntry.personID
+        }
         entries[destinationIndex].isAutoMatched = false
         let updated = entries[destinationIndex]
         entries.remove(at: sourceIndex)
@@ -441,7 +485,8 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
     mutating func setEntryMetadata(
         entryID: String,
         profileID: Int64? = nil,
-        participantIdentifier: String? = nil
+        participantIdentifier: String? = nil,
+        personID: String? = nil
     ) {
         guard let index = entries.firstIndex(where: { $0.id == entryID }) else { return }
         if let profileID, entries[index].profileID == nil {
@@ -449,6 +494,9 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
         }
         if let participantIdentifier, entries[index].participantIdentifier == nil {
             entries[index].participantIdentifier = participantIdentifier
+        }
+        if let personID, entries[index].personID == nil {
+            entries[index].personID = personID
         }
     }
 
@@ -475,6 +523,7 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
                 displayName: trimmed,
                 profileID: nil,
                 participantIdentifier: participant.participantIdentifier,
+                personID: participant.personID,
                 source: .participant
             )
         }
@@ -521,7 +570,8 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
                         source: turn.source,
                         targetEntryID: entry.id,
                         displayName: entry.displayName,
-                        profileID: entry.profileID
+                        profileID: entry.profileID,
+                        personID: entry.personID
                     )
                 )
             }
@@ -540,6 +590,7 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
                     targetEntryID: entry.id,
                     displayName: entry.displayName,
                     profileID: entry.profileID,
+                    personID: entry.personID,
                     intervals: intervalsByCluster[clusterID] ?? []
                 )
             )
@@ -646,15 +697,15 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
                 entries[index].isAutoMatched = false
             }
             return entries[index]
-        case .savedProfile(let id, let rawName):
+        case .savedProfile(let id, let rawName, let personID):
             let name = try DictationStore.validatedSpeakerName(rawName)
-            return upsertNamedEntry(displayName: name, profileID: id, participantIdentifier: nil, source: .savedProfile)
-        case .participant(let identifier, let rawName):
+            return upsertNamedEntry(displayName: name, profileID: id, participantIdentifier: nil, personID: personID, source: .savedProfile)
+        case .participant(let identifier, let rawName, let personID):
             let name = try DictationStore.validatedSpeakerName(rawName)
-            return upsertNamedEntry(displayName: name, profileID: nil, participantIdentifier: identifier, source: .participant)
+            return upsertNamedEntry(displayName: name, profileID: nil, participantIdentifier: identifier, personID: personID, source: .participant)
         case .newName(let rawName):
             let name = try DictationStore.validatedSpeakerName(rawName)
-            return upsertNamedEntry(displayName: name, profileID: nil, participantIdentifier: nil, source: .manual)
+            return upsertNamedEntry(displayName: name, profileID: nil, participantIdentifier: nil, personID: nil, source: .manual)
         }
     }
 
@@ -662,18 +713,23 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
         displayName: String,
         profileID: Int64?,
         participantIdentifier: String?,
+        personID: String? = nil,
         source: LiveSpeakerEntry.Source
     ) -> LiveSpeakerEntry {
         if let existingIndex = matchingNamedEntryIndex(
             displayName: displayName,
             profileID: profileID,
-            participantIdentifier: participantIdentifier
+            participantIdentifier: participantIdentifier,
+            personID: personID
         ) {
             if entries[existingIndex].profileID == nil, let profileID {
                 entries[existingIndex].profileID = profileID
             }
             if entries[existingIndex].participantIdentifier == nil, let participantIdentifier {
                 entries[existingIndex].participantIdentifier = participantIdentifier
+            }
+            if entries[existingIndex].personID == nil, let personID {
+                entries[existingIndex].personID = personID
             }
             if source == .savedProfile {
                 entries[existingIndex].source = .savedProfile
@@ -697,6 +753,7 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
             displayName: displayName,
             profileID: profileID,
             participantIdentifier: participantIdentifier,
+            personID: personID,
             source: source,
             clusterIDs: [],
             isSelf: false,
@@ -709,7 +766,8 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
     private func matchingNamedEntryIndex(
         displayName: String,
         profileID: Int64?,
-        participantIdentifier: String?
+        participantIdentifier: String?,
+        personID: String? = nil
     ) -> Int? {
         if let profileID,
            let index = entries.firstIndex(where: { !$0.isGenericCluster && !$0.isSelf && $0.profileID == profileID }) {
@@ -719,8 +777,14 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
            let index = entries.firstIndex(where: { !$0.isGenericCluster && !$0.isSelf && $0.participantIdentifier == participantIdentifier }) {
             return index
         }
+        if let personID,
+           let index = entries.firstIndex(where: { !$0.isGenericCluster && !$0.isSelf && $0.personID == personID }) {
+            return index
+        }
         return entries.firstIndex(where: {
             !$0.isGenericCluster && !$0.isSelf &&
+            !(profileID != nil && $0.profileID == nil && $0.personID != nil && personID != $0.personID) &&
+            ($0.personID == nil || personID == nil || $0.personID == personID) &&
             $0.displayName.caseInsensitiveCompare(displayName) == .orderedSame
         })
     }

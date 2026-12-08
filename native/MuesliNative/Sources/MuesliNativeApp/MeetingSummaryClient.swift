@@ -752,6 +752,7 @@ enum MeetingSummaryClient {
             guard !normalized.isEmpty,
                   normalized.caseInsensitiveCompare(MeetingContactIdentity.unnamedFallback) != .orderedSame,
                   !MeetingContactIdentity.isEmailFallback(normalized),
+                  !DictationStore.isPhoneFallbackDisplayName(normalized),
                   normalized.rangeOfCharacter(from: .letters) != nil,
                   seen.insert(normalized.lowercased()).inserted else {
                 continue

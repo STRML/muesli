@@ -35,12 +35,26 @@ enum MeetingContactIdentity {
         let normalizedEmail = emailAddress?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        let phoneNumbers: [MeetingPersonPhoneDraft] = contact.isKeyAvailable(CNContactPhoneNumbersKey)
+            ? contact.phoneNumbers.compactMap { entry in
+                let raw = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { return nil }
+                let label = entry.label.map { CNLabeledValue<NSString>.localizedString(forLabel: $0) }
+                return MeetingPersonPhoneDraft(displayPhone: raw, label: label)
+            }
+            : []
+        let nickname = contact.isKeyAvailable(CNContactNicknameKey)
+            ? contact.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+        let aliases = nickname.isEmpty ? [] : [nickname]
         return MeetingParticipantDraft(
             participantIdentifier: "contact:\(contact.identifier)",
             displayName: displayName(for: contact),
             emailAddress: normalizedEmail,
             emailAddresses: contact.isKeyAvailable(CNContactEmailAddressesKey)
-                ? contact.emailAddresses.map { $0.value as String } : []
+                ? contact.emailAddresses.map { $0.value as String } : [],
+            phoneNumbers: phoneNumbers,
+            aliases: aliases
         )
     }
 
@@ -57,7 +71,9 @@ enum MeetingContactIdentity {
             participantIdentifier: selectedParticipant.participantIdentifier,
             displayName: displayName,
             emailAddress: resolvedParticipant.emailAddress ?? selectedParticipant.emailAddress,
-            emailAddresses: resolvedParticipant.emailAddresses + selectedParticipant.emailAddresses
+            emailAddresses: resolvedParticipant.emailAddresses + selectedParticipant.emailAddresses,
+            phoneNumbers: resolvedParticipant.phoneNumbers + selectedParticipant.phoneNumbers,
+            aliases: resolvedParticipant.aliases + selectedParticipant.aliases
         )
     }
 

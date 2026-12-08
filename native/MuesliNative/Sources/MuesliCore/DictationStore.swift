@@ -10,6 +10,8 @@ public enum DictationStoreError: Error, LocalizedError {
     case staleParticipantSuggestion
     case invalidPeopleMerge
     case peopleMergeUndoOrder
+    case invalidPersonField(String)
+    case personNotFound
 
     public var errorDescription: String? {
         switch self {
@@ -23,6 +25,10 @@ public enum DictationStoreError: Error, LocalizedError {
             return "These people changed. Refresh the list and try again."
         case .peopleMergeUndoOrder:
             return "Undo newer merges involving these people first."
+        case .invalidPersonField(let message):
+            return message
+        case .personNotFound:
+            return "This person could not be found."
         case .staleDictationTranscript:
             return "This dictation changed or was deleted before retranscription finished."
         case .staleParticipantSuggestion:
@@ -56,7 +62,7 @@ public final class DictationStore {
     }
 
     private let databaseURL: URL
-    private let readOnly: Bool
+    let readOnly: Bool
     private static let dictationColumns = """
     d.id, d.timestamp, d.duration_seconds, d.raw_text, d.app_context, d.word_count, d.source,
     d.target_app_name, d.target_app_bundle_id,
@@ -98,6 +104,7 @@ public final class DictationStore {
     }
 
     public func migrateIfNeeded() throws {
+        guard !readOnly else { return }
         let db = try openDatabase()
         defer { sqlite3_close(db) }
 
@@ -379,7 +386,12 @@ public final class DictationStore {
         // A person is local and stable; source identifiers and email addresses are
         // provenance, not the identity itself. Backfill only exact source identities.
         try exec("""
-            CREATE TABLE IF NOT EXISTS meeting_people (id TEXT PRIMARY KEY, display_name TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS meeting_people (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                merged_into_id TEXT REFERENCES meeting_people(id) ON DELETE SET NULL,
+                display_name_is_manual INTEGER NOT NULL DEFAULT 0
+            );
             CREATE INDEX IF NOT EXISTS idx_meeting_people_name ON meeting_people(display_name COLLATE NOCASE, id);
             CREATE TABLE IF NOT EXISTS meeting_person_identifiers (
                 identifier TEXT PRIMARY KEY, person_id TEXT NOT NULL REFERENCES meeting_people(id));
@@ -388,23 +400,28 @@ public final class DictationStore {
             CREATE TABLE IF NOT EXISTS meeting_people_merges (
                 id TEXT PRIMARY KEY, target_id TEXT NOT NULL, source_id TEXT NOT NULL,
                 target_name TEXT NOT NULL, source_name TEXT NOT NULL, created_at REAL NOT NULL,
-                undone INTEGER NOT NULL DEFAULT 0);
+                undone INTEGER NOT NULL DEFAULT 0, batch_id TEXT);
             CREATE INDEX IF NOT EXISTS idx_meeting_people_merges_active ON meeting_people_merges(undone,created_at);
             CREATE TABLE IF NOT EXISTS meeting_people_merge_identifiers (
                 merge_id TEXT NOT NULL, identifier TEXT NOT NULL, PRIMARY KEY(merge_id,identifier));
             CREATE TABLE IF NOT EXISTS meeting_people_merge_emails (
                 merge_id TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE, source_identifier TEXT NOT NULL,
-                target_had INTEGER NOT NULL, PRIMARY KEY(merge_id,email,source_identifier));
+                target_had INTEGER NOT NULL, label TEXT, PRIMARY KEY(merge_id,email,source_identifier));
             CREATE TABLE IF NOT EXISTS meeting_people_merge_participants (
                 merge_id TEXT NOT NULL, meeting_id INTEGER NOT NULL, identifier TEXT NOT NULL,
                 PRIMARY KEY(merge_id,meeting_id,identifier));
             CREATE TABLE IF NOT EXISTS meeting_person_emails (
                 person_id TEXT NOT NULL REFERENCES meeting_people(id), email TEXT NOT NULL COLLATE NOCASE,
-                source_identifier TEXT NOT NULL, PRIMARY KEY(person_id, email, source_identifier));
+                source_identifier TEXT NOT NULL, label TEXT, PRIMARY KEY(person_id, email, source_identifier));
             CREATE INDEX IF NOT EXISTS idx_meeting_person_emails_email ON meeting_person_emails(email, person_id);
             CREATE INDEX IF NOT EXISTS idx_meeting_person_emails_source ON meeting_person_emails(source_identifier, person_id);
             CREATE INDEX IF NOT EXISTS idx_meeting_participants_person ON meeting_participants(person_id, meeting_id);
             """, db: db)
+        try addColumnIfMissing(table: "meeting_people", column: "merged_into_id", definition: "TEXT REFERENCES meeting_people(id) ON DELETE SET NULL", db: db)
+        try addColumnIfMissing(table: "meeting_people", column: "display_name_is_manual", definition: "INTEGER NOT NULL DEFAULT 0", db: db)
+        try addColumnIfMissing(table: "meeting_person_emails", column: "label", definition: "TEXT", db: db)
+        try addColumnIfMissing(table: "meeting_people_merge_emails", column: "label", definition: "TEXT", db: db)
+        try addColumnIfMissing(table: "meeting_people_merges", column: "batch_id", definition: "TEXT", db: db)
         try MeetingChatSQL.transaction(db: db) {
             let migrated = try MeetingChatSQL.rows("SELECT 1 FROM local_migrations WHERE identifier='meeting_people_v1'", db: db) { _ in true }.first ?? false
             if !migrated {
@@ -412,7 +429,6 @@ public final class DictationStore {
                 try MeetingChatSQL.execute("INSERT INTO local_migrations VALUES('meeting_people_v1',strftime('%s','now'))", db: db)
             }
         }
-        try installMeetingPeopleSearch(db: db)
         // Migrate local development databases created by the superseded PR.
         _ = sqlite3_exec(
             db,
@@ -492,6 +508,7 @@ public final class DictationStore {
         try MeetingChatSQL.migrate(db: db)
         try RecordingRetentionSchema.migrate(db: db)
         try SpeakerIdentitySQL.migrate(db: db)
+        try migrateMeetingPeopleContactsAndSpeakers(db: db)
         try FolderClassificationSQL.migrate(db: db)
         try MeetingVideoStore.migrate(db: db)
         try FeedbackCaptureStore.migrate(db: db)
@@ -2246,21 +2263,27 @@ public final class DictationStore {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf8.count <= 512 else { return [] }
-        if !text.isEmpty && !text.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) { return [] }
-        let match = text.isEmpty ? "" : "JOIN meeting_people_fts ON meeting_people_fts.rowid=person.rowid"
-        let predicate = text.isEmpty ? "" : "AND meeting_people_fts MATCH ?"
+        var matchQuery: String?
+        if !text.isEmpty {
+            guard let sanitized = Self.peopleFTSMatchQuery(for: text) else { return [] }
+            matchQuery = sanitized
+        }
+        let matchJoin = matchQuery == nil ? "" : """
+            JOIN meeting_people_fts_map ftsm ON ftsm.person_id = person.id
+            JOIN meeting_people_fts_v2 ON meeting_people_fts_v2.rowid = ftsm.fts_rowid
+            """
+        let predicate = matchQuery == nil ? "" : "AND meeting_people_fts_v2 MATCH ?"
         let sql = """
         SELECT person.id, person.display_name,
           (SELECT email FROM meeting_person_emails e WHERE e.person_id=person.id ORDER BY email LIMIT 1)
-        FROM meeting_people person \(match)
-        WHERE EXISTS (SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id
-            WHERE p.person_id=person.id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
+        FROM meeting_people person \(matchJoin)
+        WHERE person.merged_into_id IS NULL
+          AND \(Self.activeMeetingPersonVisibilitySQL)
           \(predicate)
         ORDER BY person.display_name COLLATE NOCASE, person.id LIMIT ?
         """
         var values: [MeetingChatSQL.Value] = []
-        if !text.isEmpty { values.append(.text("\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"*")) }
+        if let matchQuery { values.append(.text(matchQuery)) }
         values.append(.integer(Int64(max(1, min(limit, 100)))))
         return try MeetingChatSQL.rows(sql, values, db: db) { statement in
             let id = MeetingChatSQL.text(statement, 0)
@@ -2269,7 +2292,8 @@ public final class DictationStore {
         }
     }
 
-    /// Exact indexed source evidence only; never consider names or infer attendance.
+    /// Exact indexed source evidence and co-occurring same-name voice/participant pairs only;
+    /// never auto-merges without explicit user confirmation.
     public func duplicateMeetingPeople(limit: Int = 100) throws -> [DuplicateMeetingPeople] {
         let db = try openDatabase(); defer { sqlite3_close(db) }
         let sql = """
@@ -2277,6 +2301,8 @@ public final class DictationStore {
           SELECT DISTINCT a.person_id first_id, b.person_id second_id
           FROM meeting_person_emails a JOIN meeting_person_emails b
             ON a.email=b.email COLLATE NOCASE AND a.person_id<b.person_id
+          JOIN meeting_people pa ON pa.id=a.person_id AND pa.merged_into_id IS NULL
+          JOIN meeting_people pb ON pb.id=b.person_id AND pb.merged_into_id IS NULL
           WHERE EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=a.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
             AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=b.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
           LIMIT 100
@@ -2284,22 +2310,51 @@ public final class DictationStore {
           SELECT DISTINCT a.person_id first_id, b.person_id second_id
           FROM meeting_person_emails a JOIN meeting_person_emails b
             ON a.source_identifier=b.source_identifier AND a.person_id<b.person_id
+          JOIN meeting_people pa ON pa.id=a.person_id AND pa.merged_into_id IS NULL
+          JOIN meeting_people pb ON pb.id=b.person_id AND pb.merged_into_id IS NULL
           WHERE a.source_identifier LIKE 'contact:%'
             AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=a.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
             AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=b.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
           LIMIT 100
+        ), voice_participant_matches AS (
+          SELECT DISTINCT CASE WHEN vp.id < pp.id THEN vp.id ELSE pp.id END AS first_id,
+                          CASE WHEN vp.id < pp.id THEN pp.id ELSE vp.id END AS second_id
+          FROM speaker_profiles sp
+          JOIN meeting_people vp ON vp.id = sp.person_id AND vp.merged_into_id IS NULL
+          JOIN meeting_people pp ON (pp.display_name = vp.display_name COLLATE NOCASE OR pp.display_name = sp.name COLLATE NOCASE) AND pp.merged_into_id IS NULL
+          WHERE vp.id != pp.id
+            AND (
+                EXISTS (SELECT 1 FROM speaker_voiceprints v WHERE v.profile_id = sp.id)
+                OR EXISTS (SELECT 1 FROM meeting_speakers ms JOIN meetings m ON m.id = ms.meeting_id WHERE ms.profile_id = sp.id AND m.deleted_at IS NULL)
+            )
+            AND EXISTS (
+                SELECT 1 FROM meeting_participants mp JOIN meetings m ON m.id = mp.meeting_id
+                WHERE mp.person_id = pp.id AND mp.is_suppressed = 0 AND m.deleted_at IS NULL
+            )
+          LIMIT 100
         ), candidates AS (
-          SELECT * FROM email_matches UNION SELECT * FROM contact_matches
+          SELECT * FROM email_matches
+          UNION SELECT * FROM contact_matches
+          UNION SELECT * FROM voice_participant_matches
         )
         SELECT a.id,a.display_name,b.id,b.display_name,COALESCE(
           (SELECT x.email FROM meeting_person_emails x JOIN meeting_person_emails y
             ON x.email=y.email COLLATE NOCASE WHERE x.person_id=a.id AND y.person_id=b.id LIMIT 1),
           (SELECT x.source_identifier FROM meeting_person_emails x JOIN meeting_person_emails y
             ON x.source_identifier=y.source_identifier WHERE x.person_id=a.id AND y.person_id=b.id
-              AND x.source_identifier LIKE 'contact:%' LIMIT 1))
+              AND x.source_identifier LIKE 'contact:%' LIMIT 1),
+          CASE WHEN EXISTS (
+            SELECT 1 FROM speaker_profiles sp
+            JOIN meeting_speakers ms ON ms.profile_id = sp.id
+            JOIN meeting_participants mp ON mp.meeting_id = ms.meeting_id
+            JOIN meetings m ON m.id = ms.meeting_id
+            WHERE m.deleted_at IS NULL AND mp.is_suppressed = 0
+              AND ((sp.person_id = a.id AND mp.person_id = b.id)
+                OR (sp.person_id = b.id AND mp.person_id = a.id))
+          ) THEN 'meeting_speaker_name'
+          ELSE 'voice_profile_name' END)
         FROM candidates c JOIN meeting_people a ON a.id=c.first_id JOIN meeting_people b ON b.id=c.second_id
-        WHERE EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=a.id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
-          AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=b.id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
+        WHERE a.merged_into_id IS NULL AND b.merged_into_id IS NULL
         GROUP BY a.id,b.id ORDER BY a.display_name COLLATE NOCASE,b.display_name COLLATE NOCASE,a.id,b.id LIMIT ?
         """
         return try MeetingChatSQL.rows(sql, [.integer(Int64(max(1,min(limit,100))))], db: db) { row in
@@ -2311,93 +2366,34 @@ public final class DictationStore {
 
     /// Caller must present the candidate and obtain explicit user confirmation.
     public func mergeMeetingPeople(targetID: String, sourceID: String) throws {
-        guard targetID != sourceID else { throw DictationStoreError.invalidPeopleMerge }
-        let db = try openDatabase(); defer { sqlite3_close(db) }
-        try MeetingChatSQL.transaction(db: db) {
-            let names = try MeetingChatSQL.rows("SELECT id,display_name FROM meeting_people WHERE id IN (?,?)", [.text(targetID),.text(sourceID)], db: db) { (MeetingChatSQL.text($0,0),MeetingChatSQL.text($0,1)) }
-            guard names.count == 2,
-                  let targetName = names.first(where: { $0.0 == targetID })?.1,
-                  let sourceName = names.first(where: { $0.0 == sourceID })?.1 else { throw DictationStoreError.invalidPeopleMerge }
-            let evidence = try MeetingChatSQL.rows("""
-              SELECT 1 FROM meeting_person_emails a JOIN meeting_person_emails b
-                ON (a.email=b.email COLLATE NOCASE OR (a.source_identifier=b.source_identifier AND a.source_identifier LIKE 'contact:%'))
-              WHERE a.person_id=? AND b.person_id=? LIMIT 1
-              """, [.text(targetID),.text(sourceID)], db: db) { _ in true }.first ?? false
-            let active = try MeetingChatSQL.rows("""
-                SELECT count(DISTINCT p.person_id) FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id
-                WHERE p.person_id IN (?,?) AND p.is_suppressed=0 AND m.deleted_at IS NULL
-                """, [.text(targetID),.text(sourceID)], db: db) { sqlite3_column_int($0,0) }.first ?? 0
-            guard evidence && active == 2 else { throw DictationStoreError.invalidPeopleMerge }
-            let id = UUID().uuidString
-            try MeetingChatSQL.execute("INSERT INTO meeting_people_merges(id,target_id,source_id,target_name,source_name,created_at) VALUES(?,?,?,?,?,?)", [.text(id),.text(targetID),.text(sourceID),.text(targetName),.text(sourceName),.real(Date().timeIntervalSince1970)], db: db)
-            try MeetingChatSQL.execute("INSERT INTO meeting_people_merge_identifiers SELECT ?,identifier FROM meeting_person_identifiers WHERE person_id=?", [.text(id),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("INSERT INTO meeting_people_merge_participants SELECT ?,meeting_id,participant_identifier FROM meeting_participants WHERE person_id=?", [.text(id),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("""
-              INSERT INTO meeting_people_merge_emails SELECT ?,s.email,s.source_identifier,
-                EXISTS(SELECT 1 FROM meeting_person_emails t WHERE t.person_id=? AND t.email=s.email COLLATE NOCASE AND t.source_identifier=s.source_identifier)
-              FROM meeting_person_emails s WHERE s.person_id=?
-              """, [.text(id),.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_participants SET person_id=? WHERE person_id=?", [.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_person_identifiers SET person_id=? WHERE person_id=?", [.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("INSERT OR IGNORE INTO meeting_person_emails SELECT ?,email,source_identifier FROM meeting_person_emails WHERE person_id=?", [.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("DELETE FROM meeting_person_emails WHERE person_id=?", [.text(sourceID)], db: db)
-        }
-    }
-
-    public func meetingPeopleMergeHistory(limit: Int = 100) throws -> [MeetingPeopleMerge] {
-        let db = try openDatabase(); defer { sqlite3_close(db) }
-        return try MeetingChatSQL.rows("SELECT id,target_name,source_name FROM meeting_people_merges WHERE undone=0 ORDER BY created_at DESC,rowid DESC LIMIT ?", [.integer(Int64(max(1,min(limit,100))))], db: db) {
-            MeetingPeopleMerge(id:MeetingChatSQL.text($0,0),targetName:MeetingChatSQL.text($0,1),sourceName:MeetingChatSQL.text($0,2))
-        }
-    }
-
-    public func undoMeetingPeopleMerge(id: String) throws {
-        let db = try openDatabase(); defer { sqlite3_close(db) }
-        try MeetingChatSQL.transaction(db: db) {
-            let merges = try MeetingChatSQL.rows("SELECT target_id,source_id,rowid FROM meeting_people_merges WHERE id=? AND undone=0", [.text(id)], db: db) { (MeetingChatSQL.text($0,0),MeetingChatSQL.text($0,1),sqlite3_column_int64($0,2)) }
-            guard let (target, source, sequence) = merges.first else { throw DictationStoreError.invalidPeopleMerge }
-            let later = try MeetingChatSQL.rows("SELECT 1 FROM meeting_people_merges WHERE undone=0 AND id!=? AND rowid>? AND (target_id IN (?,?) OR source_id IN (?,?)) LIMIT 1", [.text(id),.integer(sequence),.text(target),.text(source),.text(target),.text(source)], db: db) { _ in true }.first ?? false
-            guard !later else { throw DictationStoreError.peopleMergeUndoOrder }
-            try MeetingChatSQL.execute("""
-              UPDATE meeting_participants SET person_id=? WHERE person_id=? AND (
-                participant_identifier IN (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)
-                OR EXISTS(SELECT 1 FROM meeting_people_merge_participants x WHERE x.merge_id=? AND x.meeting_id=meeting_participants.meeting_id AND x.identifier=meeting_participants.participant_identifier))
-              """, [.text(source),.text(target),.text(id),.text(id)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_person_identifiers SET person_id=? WHERE person_id=? AND identifier IN (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)", [.text(source),.text(target),.text(id)], db: db)
-            try MeetingChatSQL.execute("""
-              INSERT OR IGNORE INTO meeting_person_emails SELECT ?,e.email,e.source_identifier FROM meeting_people_merge_emails e
-              WHERE e.merge_id=? AND EXISTS(SELECT 1 FROM meeting_person_emails t WHERE t.person_id=? AND t.email=e.email COLLATE NOCASE AND t.source_identifier=e.source_identifier)
-              """, [.text(source),.text(id),.text(target)], db: db)
-            try MeetingChatSQL.execute("""
-              DELETE FROM meeting_person_emails WHERE person_id=? AND EXISTS(SELECT 1 FROM meeting_people_merge_emails e
-                WHERE e.merge_id=? AND e.target_had=0 AND e.email=meeting_person_emails.email COLLATE NOCASE AND e.source_identifier=meeting_person_emails.source_identifier)
-              """, [.text(target),.text(id)], db: db)
-            // Addresses discovered after the merge inherit the ownership of
-            // the moved source identifier, so undo does not strand them.
-            try MeetingChatSQL.execute("""
-              INSERT OR IGNORE INTO meeting_person_emails SELECT ?,t.email,t.source_identifier FROM meeting_person_emails t
-              WHERE t.person_id=? AND t.source_identifier IN (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)
-              """, [.text(source),.text(target),.text(id)], db: db)
-            try MeetingChatSQL.execute("""
-              DELETE FROM meeting_person_emails WHERE person_id=? AND source_identifier IN
-                (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)
-                AND NOT EXISTS (SELECT 1 FROM meeting_people_merge_emails e WHERE e.merge_id=? AND e.target_had=1
-                  AND e.email=meeting_person_emails.email COLLATE NOCASE AND e.source_identifier=meeting_person_emails.source_identifier)
-              """, [.text(target),.text(id),.text(id)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_people_merges SET undone=1 WHERE id=?", [.text(id)], db: db)
-        }
+        _ = try mergeMeetingPeople(
+            targetID: targetID,
+            sourceIDs: [sourceID],
+            canonicalDisplayName: nil,
+            requireEvidence: true
+        )
     }
 
     public func relatedMeetings(meetingID: Int64, limit: Int = 20, offset: Int = 0) throws -> [RelatedMeeting] {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
         let sql = """
-        WITH matches AS (
-            SELECT DISTINCT p.meeting_id, own.person_id AS person, person.display_name
-            FROM meeting_participants own
-            JOIN meeting_participants p ON p.person_id = own.person_id
+        WITH membership AS (
+            SELECT meeting_id, person_id
+            FROM meeting_participants
+            WHERE is_suppressed = 0 AND person_id IS NOT NULL
+            UNION
+            SELECT ms.meeting_id, sp.person_id
+            FROM meeting_speakers ms
+            JOIN speaker_profiles sp ON sp.id = ms.profile_id
+            WHERE sp.person_id IS NOT NULL
+        ),
+        matches AS (
+            SELECT DISTINCT other.meeting_id, own.person_id AS person, person.display_name
+            FROM membership own
+            JOIN membership other ON other.person_id = own.person_id
             JOIN meeting_people person ON person.id = own.person_id
-            WHERE own.meeting_id = ?1 AND own.is_suppressed = 0 AND p.is_suppressed = 0 AND p.meeting_id != ?1
+            WHERE own.meeting_id = ?1 AND other.meeting_id != ?1 AND person.merged_into_id IS NULL
         )
         SELECT m.id, m.title, m.start_time, group_concat(matches.display_name, char(10))
         FROM matches JOIN meetings m ON m.id = matches.meeting_id
@@ -2429,7 +2425,7 @@ public final class DictationStore {
         defer { sqlite3_close(db) }
 
         let sql = """
-        SELECT meeting_id, participant_identifier, display_name, email_address, insertion_order
+        SELECT meeting_id, participant_identifier, display_name, email_address, insertion_order, person_id
         FROM (
             SELECT p.*, ROW_NUMBER() OVER (
                 PARTITION BY COALESCE(person_id, participant_identifier)
@@ -2457,7 +2453,10 @@ public final class DictationStore {
                     emailAddress: sqlite3_column_type(statement, 3) == SQLITE_NULL
                         ? nil
                         : stringColumn(statement, index: 3),
-                    insertionOrder: Int(sqlite3_column_int64(statement, 4))
+                    insertionOrder: Int(sqlite3_column_int64(statement, 4)),
+                    personID: sqlite3_column_type(statement, 5) == SQLITE_NULL
+                        ? nil
+                        : stringColumn(statement, index: 5)
                 ))
             case SQLITE_DONE:
                 return participants
@@ -2602,49 +2601,28 @@ public final class DictationStore {
         try participants.map { participant in
             let participantIdentifier = participant.participantIdentifier
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayName = participant.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sanitizedEmail = participant.emailAddress.flatMap {
+                let cleaned = Self.stripUnsupportedControlScalars($0, maxBytes: 254).lowercased()
+                return cleaned.isEmpty ? nil : cleaned
+            }
+            let sanitizedEmails = participant.emailAddresses.compactMap {
+                let cleaned = Self.stripUnsupportedControlScalars($0, maxBytes: 254).lowercased()
+                return cleaned.isEmpty ? nil : cleaned
+            }
+            let strippedName = Self.stripUnsupportedControlScalars(participant.displayName, maxBytes: 256)
+            let displayName = strippedName.isEmpty ? (sanitizedEmail ?? "") : strippedName
             guard !participantIdentifier.isEmpty, !displayName.isEmpty else {
                 throw DictationStoreError.invalidParticipantIdentifier
             }
             return MeetingParticipantDraft(
                 participantIdentifier: participantIdentifier,
                 displayName: displayName,
-                emailAddress: participant.emailAddress,
-                emailAddresses: participant.emailAddresses, personID: participant.personID
+                emailAddress: sanitizedEmail,
+                emailAddresses: sanitizedEmails,
+                phoneNumbers: participant.phoneNumbers,
+                aliases: participant.aliases,
+                personID: participant.personID
             )
-        }
-    }
-
-    private func installMeetingPeopleSearch(db: OpaquePointer?) throws {
-        try exec("""
-        CREATE VIRTUAL TABLE IF NOT EXISTS meeting_people_fts USING fts5(name, emails, prefix='2 3 4');
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_insert AFTER INSERT ON meeting_people BEGIN
-          INSERT INTO meeting_people_fts(rowid,name,emails) VALUES(new.rowid,new.display_name,'');
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_update AFTER UPDATE OF display_name ON meeting_people BEGIN
-          UPDATE meeting_people_fts SET name=new.display_name WHERE rowid=new.rowid;
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_delete AFTER DELETE ON meeting_people BEGIN
-          DELETE FROM meeting_people_fts WHERE rowid=old.rowid;
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_email_insert AFTER INSERT ON meeting_person_emails BEGIN
-          UPDATE meeting_people_fts SET emails=COALESCE((SELECT group_concat(email,' ') FROM meeting_person_emails WHERE person_id=new.person_id),'')
-          WHERE rowid=(SELECT rowid FROM meeting_people WHERE id=new.person_id);
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_email_delete AFTER DELETE ON meeting_person_emails BEGIN
-          UPDATE meeting_people_fts SET emails=COALESCE((SELECT group_concat(email,' ') FROM meeting_person_emails WHERE person_id=old.person_id),'')
-          WHERE rowid=(SELECT rowid FROM meeting_people WHERE id=old.person_id);
-        END;
-        """, db: db)
-        try MeetingChatSQL.transaction(db: db) {
-            let indexed = try MeetingChatSQL.rows("SELECT 1 FROM local_migrations WHERE identifier='meeting_people_fts_v1'", db: db) { _ in true }.first ?? false
-            if !indexed {
-                try exec("""
-                  INSERT INTO meeting_people_fts(rowid,name,emails)
-                    SELECT p.rowid,p.display_name,COALESCE((SELECT group_concat(e.email,' ') FROM meeting_person_emails e WHERE e.person_id=p.id),'') FROM meeting_people p;
-                  INSERT INTO local_migrations VALUES('meeting_people_fts_v1',strftime('%s','now'));
-                  """, db: db)
-            }
         }
     }
 
@@ -2666,7 +2644,7 @@ public final class DictationStore {
         let existing = try MeetingChatSQL.rows("SELECT person_id FROM meeting_person_identifiers WHERE identifier=?", [.text(identifier)], db: db) { MeetingChatSQL.text($0, 0) }.first
         let requested = participant.personID.flatMap { $0.isEmpty ? nil : $0 }
         let requestedExists = try requested.map { id in
-            try !MeetingChatSQL.rows("SELECT id FROM meeting_people WHERE id=?", [.text(id)], db: db) { MeetingChatSQL.text($0, 0) }.isEmpty
+            try !MeetingChatSQL.rows("SELECT id FROM meeting_people WHERE id=? AND merged_into_id IS NULL", [.text(id)], db: db) { MeetingChatSQL.text($0, 0) }.isEmpty
         } ?? false
         let emails = Set((participant.emailAddresses + [participant.emailAddress].compactMap { $0 }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
         let isContact = identifier.hasPrefix("contact:")
@@ -2676,30 +2654,52 @@ public final class DictationStore {
         try MeetingChatSQL.execute("INSERT OR IGNORE INTO meeting_person_identifiers(identifier,person_id) VALUES(?,?)", [.text(identifier), .text(id)], db: db)
         if isContact {
             try MeetingChatSQL.execute("""
-              UPDATE meeting_people SET display_name=? WHERE id=? AND NOT EXISTS (
+              UPDATE meeting_people SET display_name=? WHERE id=? AND display_name_is_manual=0 AND NOT EXISTS (
                 SELECT 1 FROM meeting_people_merges m JOIN meeting_people_merge_identifiers i ON i.merge_id=m.id
                 WHERE m.undone=0 AND m.target_id=? AND i.identifier=?)
               """, [.text(participant.displayName), .text(id), .text(id), .text(identifier)], db: db)
             try MeetingChatSQL.execute("""
-              UPDATE meeting_people SET display_name=? WHERE id=(
+              UPDATE meeting_people SET display_name=? WHERE display_name_is_manual=0 AND id=(
                 SELECT m.source_id FROM meeting_people_merges m JOIN meeting_people_merge_identifiers i ON i.merge_id=m.id
                 WHERE m.undone=0 AND i.identifier=? ORDER BY m.rowid LIMIT 1)
               """, [.text(participant.displayName), .text(identifier)], db: db)
         } else if source == .calendar {
-            // Calendar-only identities can follow attendee edits. A contact or
-            // a confirmed merge owns the canonical name and must not be overwritten.
+            // Calendar-only identities can follow attendee edits. A contact,
+            // manual rename, or confirmed merge owns the canonical name and must not be overwritten.
             try MeetingChatSQL.execute("""
-              UPDATE meeting_people SET display_name=? WHERE id=?
+              UPDATE meeting_people SET display_name=? WHERE id=? AND display_name_is_manual=0
                 AND NOT EXISTS (SELECT 1 FROM meeting_person_identifiers i
                                 WHERE i.person_id=? AND i.identifier NOT LIKE 'calendar:%' AND i.identifier NOT LIKE 'email:%')
                 AND NOT EXISTS (SELECT 1 FROM meeting_participants p
                                 WHERE p.person_id=? AND p.source='manual')
                 AND NOT EXISTS (SELECT 1 FROM meeting_people_merges m
                                 WHERE m.undone=0 AND m.target_id=?)
-              """, [.text(participant.displayName), .text(id), .text(id), .text(id), .text(id)], db: db)
+                AND NOT EXISTS (SELECT 1 FROM speaker_profiles sp
+                                WHERE sp.person_id=?)
+              """, [.text(participant.displayName), .text(id), .text(id), .text(id), .text(id), .text(id)], db: db)
         }
         for email in emails {
             try MeetingChatSQL.execute("INSERT OR IGNORE INTO meeting_person_emails(person_id,email,source_identifier) VALUES(?,?,?)", [.text(id), .text(email), .text(identifier)], db: db)
+        }
+        for phone in participant.phoneNumbers {
+            if let parsed = Self.normalizePhoneNumber(phone.displayPhone) {
+                let label = try? Self.sanitizeOptionalLabel(phone.label)
+                try MeetingChatSQL.execute(
+                    "INSERT OR IGNORE INTO meeting_person_phones(person_id,normalized_phone,display_phone,label,source_identifier) VALUES(?,?,?,?,?)",
+                    [.text(id), .text(parsed.normalized), .text(parsed.display), label.map { .text($0) } ?? .null, .text(identifier)],
+                    db: db
+                )
+            }
+        }
+        for rawAlias in participant.aliases {
+            if let alias = try? Self.sanitizePersonField(rawAlias, maxBytes: 256),
+               alias.caseInsensitiveCompare(participant.displayName) != .orderedSame {
+                try MeetingChatSQL.execute(
+                    "INSERT OR IGNORE INTO meeting_person_aliases(person_id,alias,source_identifier) VALUES(?,?,?)",
+                    [.text(id), .text(alias), .text(identifier)],
+                    db: db
+                )
+            }
         }
         return id
     }
@@ -4099,14 +4099,23 @@ public final class DictationStore {
         try exec("DELETE FROM meeting_transcript_checkpoints", db: db)
         try exec("DELETE FROM meeting_participant_suggestions", db: db)
         try exec("DELETE FROM meeting_participants", db: db)
+        try exec("DELETE FROM meeting_people_merge_speaker_profiles", db: db)
+        try exec("DELETE FROM meeting_people_merge_aliases", db: db)
+        try exec("DELETE FROM meeting_people_merge_phones", db: db)
         try exec("DELETE FROM meeting_people_merge_participants", db: db)
         try exec("DELETE FROM meeting_people_merge_emails", db: db)
         try exec("DELETE FROM meeting_people_merge_identifiers", db: db)
         try exec("DELETE FROM meeting_people_merges", db: db)
+        try exec("DELETE FROM meeting_people_merge_batches", db: db)
+        try exec("DELETE FROM meeting_person_aliases", db: db)
+        try exec("DELETE FROM meeting_person_phones", db: db)
         try exec("DELETE FROM meeting_person_emails", db: db)
         try exec("DELETE FROM meeting_person_identifiers", db: db)
-        try exec("DELETE FROM meeting_people", db: db)
         try SpeakerIdentitySQL.deleteMeetingSpeakers(meetingID: nil, db: db)
+        // Prune 0-voiceprint speaker profiles so forgotten/empty voice rows do not survive clearMeetings().
+        try exec("DELETE FROM speaker_profiles WHERE NOT EXISTS (SELECT 1 FROM speaker_voiceprints v WHERE v.profile_id = speaker_profiles.id)", db: db)
+        try exec("UPDATE meeting_people SET merged_into_id = NULL", db: db)
+        try exec("DELETE FROM meeting_people WHERE id NOT IN (SELECT person_id FROM speaker_profiles WHERE person_id IS NOT NULL)", db: db)
         try exec(
             """
             UPDATE meetings
@@ -7440,7 +7449,7 @@ public final class DictationStore {
         return try operation(db)
     }
 
-    private func openDatabase() throws -> OpaquePointer? {
+    func openDatabase() throws -> OpaquePointer? {
         if !readOnly {
             try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
@@ -7464,7 +7473,7 @@ public final class DictationStore {
         }
     }
 
-    private func exec(_ sql: String, db: OpaquePointer?) throws {
+    func exec(_ sql: String, db: OpaquePointer?) throws {
         // Match sqlite3_exec's multi-statement behavior, but give each source
         // statement the same narrowly scoped FTS recovery as bound writes.
         try sql.withCString { start in
@@ -7485,7 +7494,7 @@ public final class DictationStore {
         }
     }
 
-    private func lastError(_ db: OpaquePointer?) -> NSError {
+    func lastError(_ db: OpaquePointer?) -> NSError {
         NSError(
             domain: "MuesliDB",
             code: Int(sqlite3_errcode(db)),

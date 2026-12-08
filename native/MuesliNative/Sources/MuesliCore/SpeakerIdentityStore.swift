@@ -18,19 +18,23 @@ public struct MeetingSpeakerObservation: Sendable, Equatable {
     public let assignedName: String?
     /// Explicit saved profile ID supplied by live user edits (overrides automatic voiceprint matching).
     public let assignedProfileID: Int64?
+    /// Explicit canonical person ID supplied by live user edits (prevents binding an unrelated namesake's profile).
+    public let assignedPersonID: String?
 
     public init(
         label: String,
         centroid: [Float]?,
         speechSeconds: Double,
         assignedName: String? = nil,
-        assignedProfileID: Int64? = nil
+        assignedProfileID: Int64? = nil,
+        assignedPersonID: String? = nil
     ) {
         self.label = label
         self.centroid = centroid
         self.speechSeconds = speechSeconds
         self.assignedName = assignedName
         self.assignedProfileID = assignedProfileID
+        self.assignedPersonID = assignedPersonID
     }
 }
 
@@ -65,11 +69,13 @@ public struct SavedVoiceprintProfile: Sendable, Equatable {
     public let id: Int64
     public let name: String
     public let voiceprints: [[Float]]
+    public let memberProfileIDs: Set<Int64>
 
-    public init(id: Int64, name: String, voiceprints: [[Float]]) {
+    public init(id: Int64, name: String, voiceprints: [[Float]], memberProfileIDs: Set<Int64>? = nil) {
         self.id = id
         self.name = name
         self.voiceprints = voiceprints
+        self.memberProfileIDs = memberProfileIDs ?? [id]
     }
 }
 
@@ -121,12 +127,14 @@ public struct SpeakerProfileSummary: Sendable, Equatable, Identifiable {
     public let name: String
     public let voiceprintCount: Int
     public let meetingCount: Int
+    public let personID: String?
 
-    public init(id: Int64, name: String, voiceprintCount: Int, meetingCount: Int) {
+    public init(id: Int64, name: String, voiceprintCount: Int, meetingCount: Int, personID: String? = nil) {
         self.id = id
         self.name = name
         self.voiceprintCount = voiceprintCount
         self.meetingCount = meetingCount
+        self.personID = personID
     }
 }
 
@@ -144,6 +152,7 @@ public enum SpeakerIdentityError: Error, Equatable, LocalizedError {
     case speakerNotFound
     case nameInUseInMeeting
     case meetingNotFound
+    case nameOwnedByAnotherPerson
 
     public var errorDescription: String? {
         switch self {
@@ -153,6 +162,7 @@ public enum SpeakerIdentityError: Error, Equatable, LocalizedError {
         case .speakerNotFound: "This speaker is no longer part of the meeting."
         case .nameInUseInMeeting: "Another speaker in this meeting already has that name."
         case .meetingNotFound: "The meeting could not be found."
+        case .nameOwnedByAnotherPerson: "Another person already uses that speaker name. Pick a distinct label or merge those people first."
         }
     }
 }
@@ -369,12 +379,21 @@ extension DictationStore {
                     }
                 }
 
-                // 2. Match remaining unnamed observations against saved voiceprints.
+                // 2. Match remaining unnamed observations against saved voiceprints,
+                // grouped across N:1 speaker profiles owned by the same canonical person.
+                // Never fall through to automatic matching when an explicit live assignment
+                // was supplied (even if its ownership check rejected a namesake collision).
                 let unnamedCandidates = speakers
-                    .filter { explicitProfiles[$0.label] == nil }
+                    .filter {
+                        explicitProfiles[$0.label] == nil
+                            && $0.assignedName == nil
+                            && $0.assignedProfileID == nil
+                            && $0.assignedPersonID == nil
+                    }
                     .map { SpeakerVoiceprintMatcher.Candidate(label: $0.label, centroid: $0.centroid) }
-                let availableProfiles = try loadMatcherProfiles(db: db)
-                    .filter { !explicitlyUsedProfileIDs.contains($0.id) }
+                let availableProfiles = try loadGroupedVoiceprintProfiles(db: db)
+                    .filter { $0.memberProfileIDs.isDisjoint(with: explicitlyUsedProfileIDs) }
+                    .map { SpeakerVoiceprintMatcher.Profile(id: $0.representativeID, voiceprints: $0.voiceprints) }
                 let matchedProfiles = SpeakerVoiceprintMatcher.match(
                     candidates: unnamedCandidates,
                     profiles: availableProfiles
@@ -466,13 +485,20 @@ extension DictationStore {
 
                 for speaker in unnamedSpeakers {
                     let rowLabel: String
-                    if preservingExisting {
+                    let hasExplicitAssignedName = speaker.assignedName != nil
+                    if renderNames,
+                       let rawAssigned = speaker.assignedName,
+                       let validAssigned = try? Self.validatedSpeakerName(rawAssigned),
+                       !usedLabels.contains(where: { $0.caseInsensitiveCompare(validAssigned) == .orderedSame }) {
+                        rowLabel = validAssigned
+                        usedLabels.insert(rowLabel)
+                    } else if preservingExisting {
                         rowLabel = Self.allocateLabel(preferred: speaker.label, used: &usedLabels, nextNumber: &nextSpeakerNumber, minimumSpeakerNumber: minimumSpeakerNumber)
                     } else {
                         rowLabel = speaker.label
                         usedLabels.insert(rowLabel)
                     }
-                    if renderNames, rowLabel != speaker.label {
+                    if renderNames, rowLabel != speaker.label || hasExplicitAssignedName {
                         rendered[speaker.label] = rowLabel
                     }
                     let embeddingData = Self.usableVector(speaker.centroid).map(SpeakerIdentitySQL.encode)
@@ -515,7 +541,8 @@ extension DictationStore {
             try SpeakerIdentitySQL.rows("""
             SELECT p.id, p.name,
                    (SELECT COUNT(*) FROM speaker_voiceprints v WHERE v.profile_id = p.id),
-                   (SELECT COUNT(DISTINCT ms.meeting_id) FROM meeting_speakers ms WHERE ms.profile_id = p.id)
+                   (SELECT COUNT(DISTINCT ms.meeting_id) FROM meeting_speakers ms WHERE ms.profile_id = p.id),
+                   p.person_id
             FROM speaker_profiles p
             ORDER BY p.name COLLATE NOCASE
             """, db: db) { statement in
@@ -523,39 +550,24 @@ extension DictationStore {
                     id: sqlite3_column_int64(statement, 0),
                     name: SpeakerIdentitySQL.text(statement, 1) ?? "",
                     voiceprintCount: Int(sqlite3_column_int64(statement, 2)),
-                    meetingCount: Int(sqlite3_column_int64(statement, 3))
+                    meetingCount: Int(sqlite3_column_int64(statement, 3)),
+                    personID: SpeakerIdentitySQL.text(statement, 4)
                 )
             }
         }
     }
 
-    /// Loads saved profiles that have at least one usable biometric voiceprint for in-process matching.
+    /// Loads saved profiles grouped by canonical person (N:1 `speaker_profiles.person_id`)
+    /// so merged profiles combine all biometric voiceprints under one representative profile.
     public func savedVoiceprintProfiles() throws -> [SavedVoiceprintProfile] {
         try withChatDatabase { db in
-            let rows = try SpeakerIdentitySQL.rows("""
-            SELECT p.id, p.name, v.embedding
-            FROM speaker_profiles p
-            JOIN speaker_voiceprints v ON v.profile_id = p.id
-            ORDER BY p.id, v.id
-            """, db: db) {
-                (
-                    sqlite3_column_int64($0, 0),
-                    SpeakerIdentitySQL.text($0, 1) ?? "",
-                    SpeakerIdentitySQL.blob($0, 2).map(SpeakerIdentitySQL.decode) ?? []
+            try loadGroupedVoiceprintProfiles(db: db).map {
+                SavedVoiceprintProfile(
+                    id: $0.representativeID,
+                    name: $0.representativeName,
+                    voiceprints: $0.voiceprints,
+                    memberProfileIDs: $0.memberProfileIDs
                 )
-            }
-            var grouped: [Int64: (name: String, voiceprints: [[Float]])] = [:]
-            for (id, name, embedding) in rows where !name.isEmpty && SpeakerVoiceprintMatcher.isUsable(embedding) {
-                if var existing = grouped[id] {
-                    existing.voiceprints.append(embedding)
-                    grouped[id] = existing
-                } else {
-                    grouped[id] = (name: name, voiceprints: [embedding])
-                }
-            }
-            return grouped.keys.sorted().compactMap { id in
-                guard let entry = grouped[id], !entry.voiceprints.isEmpty else { return nil }
-                return SavedVoiceprintProfile(id: id, name: entry.name, voiceprints: entry.voiceprints)
             }
         }
     }
@@ -563,15 +575,16 @@ extension DictationStore {
     /// Finds or creates a speaker profile by name (case-insensitive) without requiring a
     /// diarized `meeting_speakers` row, so mid-call pre-added speakers can be linked immediately.
     @discardableResult
-    public func findOrCreateSpeakerProfile(name rawName: String) throws -> SpeakerProfileSummary {
+    public func findOrCreateSpeakerProfile(name rawName: String, personID: String? = nil) throws -> SpeakerProfileSummary {
         let name = try Self.validatedSpeakerName(rawName)
         return try withChatDatabase { db in
             try SpeakerIdentitySQL.transaction(db: db) {
-                let profileID = try findOrCreateProfile(named: name, db: db)
+                let profileID = try findOrCreateProfile(named: name, personID: personID, db: db)
                 let rows = try SpeakerIdentitySQL.rows("""
                 SELECT p.id, p.name,
                        (SELECT COUNT(*) FROM speaker_voiceprints v WHERE v.profile_id = p.id),
-                       (SELECT COUNT(DISTINCT ms.meeting_id) FROM meeting_speakers ms WHERE ms.profile_id = p.id)
+                       (SELECT COUNT(DISTINCT ms.meeting_id) FROM meeting_speakers ms WHERE ms.profile_id = p.id),
+                       p.person_id
                 FROM speaker_profiles p
                 WHERE p.id = ?
                 """, [.integer(profileID)], db: db) { statement in
@@ -579,7 +592,8 @@ extension DictationStore {
                         id: sqlite3_column_int64(statement, 0),
                         name: SpeakerIdentitySQL.text(statement, 1) ?? name,
                         voiceprintCount: Int(sqlite3_column_int64(statement, 2)),
-                        meetingCount: Int(sqlite3_column_int64(statement, 3))
+                        meetingCount: Int(sqlite3_column_int64(statement, 3)),
+                        personID: SpeakerIdentitySQL.text(statement, 4)
                     )
                 }
                 guard let summary = rows.first else { throw SpeakerIdentityError.speakerNotFound }
@@ -602,14 +616,15 @@ extension DictationStore {
         meetingID: Int64,
         label: String,
         name rawName: String,
-        allowMerge: Bool = false
+        allowMerge: Bool = false,
+        personID: String? = nil
     ) throws -> SpeakerAssignmentResult {
         let name = try Self.validatedSpeakerName(rawName)
         guard !SpeakerVoiceprintMatcher.reservedLabels.contains(label) else { throw SpeakerIdentityError.reservedLabel }
         let isPrivate = try isMeetingPrivate(id: meetingID)
         return try withChatDatabase { db in
             try SpeakerIdentitySQL.transaction(db: db) {
-                try assignSpeaker(meetingID: meetingID, label: label, name: name, rewrite: !isPrivate, allowMerge: allowMerge, db: db)
+                try assignSpeaker(meetingID: meetingID, label: label, name: name, rewrite: !isPrivate, allowMerge: allowMerge, personID: personID, db: db)
             }
         }
     }
@@ -687,9 +702,10 @@ extension DictationStore {
         name: String,
         rewrite: Bool,
         allowMerge: Bool,
+        personID: String? = nil,
         db: OpaquePointer?
     ) throws -> SpeakerAssignmentResult {
-        let profileID = try findOrCreateProfile(named: name, db: db)
+        let profileID = try findOrCreateProfile(named: name, personID: personID, db: db)
         let profileName = try profileNames(ids: [profileID], db: db)[profileID] ?? name
         guard let row = try meetingSpeakerRow(meetingID: meetingID, label: label, db: db) else {
             return try alreadyAssigned(meetingID: meetingID, label: profileName, profileID: profileID, db: db)
@@ -699,7 +715,9 @@ extension DictationStore {
         let otherByLabel = newLabel != label ? try meetingSpeakerRow(meetingID: meetingID, label: newLabel, db: db).map { (label: newLabel, row: $0) } : nil
 
         if let target = otherByProfile ?? otherByLabel {
-            guard allowMerge else { throw SpeakerIdentityError.nameInUseInMeeting }
+            guard allowMerge, target.row.profileID == profileID else {
+                throw SpeakerIdentityError.nameInUseInMeeting
+            }
             if let previous = row.profileID, previous != profileID {
                 try forgetVoiceprints(profileID: previous, sourceMeetingID: meetingID, db: db)
             }
@@ -769,11 +787,17 @@ extension DictationStore {
         return regex.stringByReplacingMatches(in: transcript, range: range, withTemplate: template)
     }
 
+    public static let maxSpeakerNameLength = 64
+
     public static func validatedSpeakerName(_ raw: String) throws -> String {
+        guard !raw.utf8.contains(0) else { throw SpeakerIdentityError.reservedName }
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw SpeakerIdentityError.emptyName }
-        // A name becomes a transcript line prefix, so it must not break that format.
-        guard !isReservedSpeakerName(name), !name.contains(":"), !name.contains(where: \.isNewline) else {
+        // A name becomes a transcript line prefix, so it must not break that format or inject controls.
+        guard name.count <= maxSpeakerNameLength,
+              !isReservedSpeakerName(name),
+              !name.contains(":"),
+              !name.unicodeScalars.contains(where: isUnsupportedControlScalar) else {
             throw SpeakerIdentityError.reservedName
         }
         return name
@@ -783,7 +807,10 @@ extension DictationStore {
         if SpeakerVoiceprintMatcher.reservedLabels.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
             return true
         }
-        return name.range(of: "^speaker \\d+$", options: [.regularExpression, .caseInsensitive]) != nil
+        if name.range(of: "^speaker\\s+\\d+$", options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        return name.range(of: "^local\\s+speaker(\\s+\\d+)?$", options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     // MARK: Private helpers
@@ -815,15 +842,25 @@ extension DictationStore {
 
     private func resolveExplicitProfileID(for observation: MeetingSpeakerObservation, db: OpaquePointer?) throws -> Int64? {
         if let profileID = observation.assignedProfileID {
-            let exists = try !SpeakerIdentitySQL.rows(
-                "SELECT 1 FROM speaker_profiles WHERE id = ?",
+            let ownerRows = try SpeakerIdentitySQL.rows(
+                "SELECT person_id FROM speaker_profiles WHERE id = ?",
                 [.integer(profileID)],
                 db: db
-            ) { _ in () }.isEmpty
-            if exists { return profileID }
+            ) { SpeakerIdentitySQL.text($0, 0) }
+            if let ownerPersonID = ownerRows.first {
+                if let assignedPersonID = observation.assignedPersonID,
+                   let existingOwnerID = ownerPersonID,
+                   existingOwnerID != assignedPersonID {
+                    return nil
+                }
+                return profileID
+            }
         }
         if let rawName = observation.assignedName,
            let validName = try? Self.validatedSpeakerName(rawName) {
+            if let assignedPersonID = observation.assignedPersonID {
+                return try? findOrCreateProfile(named: validName, personID: assignedPersonID, db: db)
+            }
             return try findOrCreateProfile(named: validName, db: db)
         }
         return nil
@@ -916,16 +953,76 @@ extension DictationStore {
         }.first
     }
 
-    private func findOrCreateProfile(named name: String, db: OpaquePointer?) throws -> Int64 {
+    private func findOrCreateProfile(named name: String, personID requestedPersonID: String? = nil, db: OpaquePointer?) throws -> Int64 {
+        let normalizedRequested = requestedPersonID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validRequested: String?
+        if let normalizedRequested, !normalizedRequested.isEmpty {
+            let exists = try !SpeakerIdentitySQL.rows(
+                "SELECT 1 FROM meeting_people WHERE id = ? AND merged_into_id IS NULL",
+                [.text(normalizedRequested)],
+                db: db
+            ) { _ in () }.isEmpty
+            // Fail closed on a stale/merged/unknown personID so we never enroll voiceprints
+            // onto an unrelated person or mint an orphan row behind the caller's back.
+            guard exists else { throw DictationStoreError.personNotFound }
+            validRequested = normalizedRequested
+        } else {
+            validRequested = nil
+        }
+
+        let existing = try SpeakerIdentitySQL.rows(
+            "SELECT id, person_id FROM speaker_profiles WHERE name = ? COLLATE NOCASE",
+            [.text(name)],
+            db: db
+        ) { (sqlite3_column_int64($0, 0), SpeakerIdentitySQL.text($0, 1)) }.first
+
+        if let (existingID, existingPersonID) = existing {
+            if let validRequested {
+                if let existingPersonID, existingPersonID != validRequested {
+                    // Fail closed so a namesake picker selection never steals or poisons another person's voiceprint.
+                    throw SpeakerIdentityError.nameOwnedByAnotherPerson
+                }
+                if existingPersonID == nil {
+                    try SpeakerIdentitySQL.execute(
+                        "UPDATE speaker_profiles SET person_id = ? WHERE id = ?",
+                        [.text(validRequested), .integer(existingID)],
+                        db: db
+                    )
+                }
+            } else if existingPersonID == nil {
+                let backingPersonID = "person:\(UUID().uuidString)"
+                try SpeakerIdentitySQL.execute(
+                    "INSERT INTO meeting_people (id, display_name, display_name_is_manual) VALUES (?, ?, 1)",
+                    [.text(backingPersonID), .text(name)],
+                    db: db
+                )
+                try SpeakerIdentitySQL.execute(
+                    "UPDATE speaker_profiles SET person_id = ? WHERE id = ?",
+                    [.text(backingPersonID), .integer(existingID)],
+                    db: db
+                )
+            }
+            return existingID
+        }
+
+        let linkedPersonID: String
+        if let validRequested {
+            linkedPersonID = validRequested
+        } else {
+            linkedPersonID = "person:\(UUID().uuidString)"
+            try SpeakerIdentitySQL.execute(
+                "INSERT INTO meeting_people (id, display_name, display_name_is_manual) VALUES (?, ?, 1)",
+                [.text(linkedPersonID), .text(name)],
+                db: db
+            )
+        }
+
         try SpeakerIdentitySQL.execute(
-            "INSERT OR IGNORE INTO speaker_profiles (name, created_at) VALUES (?, ?)",
-            [.text(name), .real(Date().timeIntervalSince1970)], db: db
+            "INSERT INTO speaker_profiles (name, created_at, person_id) VALUES (?, ?, ?)",
+            [.text(name), .real(Date().timeIntervalSince1970), .text(linkedPersonID)],
+            db: db
         )
-        let ids = try SpeakerIdentitySQL.rows(
-            "SELECT id FROM speaker_profiles WHERE name = ? COLLATE NOCASE", [.text(name)], db: db
-        ) { sqlite3_column_int64($0, 0) }
-        guard let id = ids.first else { throw SpeakerIdentityError.speakerNotFound }
-        return id
+        return sqlite3_last_insert_rowid(db)
     }
 
     private func profileNames(ids: [Int64], db: OpaquePointer?) throws -> [Int64: String] {
@@ -982,14 +1079,87 @@ extension DictationStore {
         }
     }
 
-    private func loadMatcherProfiles(db: OpaquePointer?) throws -> [SpeakerVoiceprintMatcher.Profile] {
-        let rows = try SpeakerIdentitySQL.rows(
-            "SELECT profile_id, embedding FROM speaker_voiceprints ORDER BY profile_id, id", db: db
-        ) { (sqlite3_column_int64($0, 0), SpeakerIdentitySQL.blob($0, 1).map(SpeakerIdentitySQL.decode) ?? []) }
-        let grouped = Dictionary(grouping: rows, by: \.0)
-        return grouped.keys.sorted().map { id in
-            SpeakerVoiceprintMatcher.Profile(id: id, voiceprints: grouped[id]?.map(\.1) ?? [])
+    private struct GroupedVoiceprintProfile {
+        let representativeID: Int64
+        let representativeName: String
+        let personID: String?
+        let memberProfileIDs: Set<Int64>
+        let voiceprints: [[Float]]
+    }
+
+    /// Groups saved voiceprints by canonical person (`speaker_profiles.person_id`) and chooses
+    /// one real representative `speaker_profiles` row per person so matched transcript labels
+    /// always remain real, unique `speaker_profiles.name` keys.
+    private func loadGroupedVoiceprintProfiles(db: OpaquePointer?) throws -> [GroupedVoiceprintProfile] {
+        struct ProfileMeta {
+            let id: Int64
+            let name: String
+            let personID: String?
+            let personDisplayName: String?
+            var voiceprints: [[Float]]
         }
+
+        let profileRows = try SpeakerIdentitySQL.rows("""
+            SELECT p.id, p.name, p.person_id, mp.display_name
+            FROM speaker_profiles p
+            LEFT JOIN meeting_people mp ON mp.id = p.person_id AND mp.merged_into_id IS NULL
+            ORDER BY p.id
+            """, db: db) { stmt in
+                (
+                    id: sqlite3_column_int64(stmt, 0),
+                    name: SpeakerIdentitySQL.text(stmt, 1) ?? "",
+                    personID: SpeakerIdentitySQL.text(stmt, 2),
+                    personDisplayName: SpeakerIdentitySQL.text(stmt, 3)
+                )
+            }
+        let voiceprintRows = try SpeakerIdentitySQL.rows(
+            "SELECT profile_id, embedding FROM speaker_voiceprints ORDER BY profile_id, id",
+            db: db
+        ) {
+            (
+                sqlite3_column_int64($0, 0),
+                SpeakerIdentitySQL.blob($0, 1).map(SpeakerIdentitySQL.decode) ?? []
+            )
+        }
+        var voiceprintsByProfile: [Int64: [[Float]]] = [:]
+        for (profileID, embedding) in voiceprintRows where SpeakerVoiceprintMatcher.isUsable(embedding) {
+            voiceprintsByProfile[profileID, default: []].append(embedding)
+        }
+
+        var groups: [String: [ProfileMeta]] = [:]
+        for row in profileRows where !row.name.isEmpty {
+            let key = row.personID ?? "profile:\(row.id)"
+            let meta = ProfileMeta(
+                id: row.id,
+                name: row.name,
+                personID: row.personID,
+                personDisplayName: row.personDisplayName,
+                voiceprints: voiceprintsByProfile[row.id] ?? []
+            )
+            groups[key, default: []].append(meta)
+        }
+
+        var results: [GroupedVoiceprintProfile] = []
+        for members in groups.values {
+            let combined = members.flatMap(\.voiceprints)
+            guard !combined.isEmpty else { continue }
+            let canonicalDisplay = members.first?.personDisplayName
+            let representative = members.max { lhs, rhs in
+                let lhsMatchesCanonical = canonicalDisplay.map { lhs.name.caseInsensitiveCompare($0) == .orderedSame } ?? false
+                let rhsMatchesCanonical = canonicalDisplay.map { rhs.name.caseInsensitiveCompare($0) == .orderedSame } ?? false
+                if lhsMatchesCanonical != rhsMatchesCanonical { return !lhsMatchesCanonical }
+                if lhs.voiceprints.count != rhs.voiceprints.count { return lhs.voiceprints.count < rhs.voiceprints.count }
+                return lhs.id > rhs.id
+            } ?? members[0]
+            results.append(GroupedVoiceprintProfile(
+                representativeID: representative.id,
+                representativeName: representative.name,
+                personID: representative.personID,
+                memberProfileIDs: Set(members.map(\.id)),
+                voiceprints: combined
+            ))
+        }
+        return results.sorted { $0.representativeID < $1.representativeID }
     }
 
     private func rewriteTranscriptLabel(meetingID: Int64, from label: String, to name: String, db: OpaquePointer?) throws -> Bool {

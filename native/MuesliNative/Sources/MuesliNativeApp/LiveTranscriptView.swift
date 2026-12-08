@@ -29,6 +29,7 @@ enum LiveTranscriptCopyContent {
 /// unchanged paragraphs skip re-renders on normal caption chunks.
 struct LiveSpeakerDirectorySnapshot: Equatable, Sendable {
     let inMeetingNames: [String]
+    let inMeetingPeople: [MeetingParticipantDraft]
     let profiles: [SpeakerProfileSummary]
     let knownPeople: [MeetingParticipantDraft]
     let activeClusterLabels: [String]
@@ -56,21 +57,83 @@ struct LiveSpeakerDirectorySnapshot: Equatable, Sendable {
                 names.append(name)
             }
         }
-        let known = participants.map {
+        let participantDrafts = participants.map {
             MeetingParticipantDraft(
                 participantIdentifier: $0.participantIdentifier,
                 displayName: MeetingContactIdentity.compactDisplayName(
                     $0.displayName,
                     emailAddress: $0.emailAddress
                 ),
-                emailAddress: $0.emailAddress
+                emailAddress: $0.emailAddress,
+                personID: $0.personID
             )
         }
         return LiveSpeakerDirectorySnapshot(
             inMeetingNames: names,
+            inMeetingPeople: participantDrafts,
             profiles: profiles,
-            knownPeople: known,
+            knownPeople: participantDrafts,
             activeClusterLabels: store.activeClusterLabels
+        )
+    }
+
+    static func makeForSavedMeeting(
+        speakers: [MeetingSpeaker],
+        profiles: [SpeakerProfileSummary],
+        participants: [MeetingParticipant],
+        knownPeople: [MeetingParticipantDraft]
+    ) -> LiveSpeakerDirectorySnapshot {
+        var names: [String] = []
+        var seen = Set<String>()
+        for speaker in speakers {
+            if let name = speaker.profileName {
+                let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !key.isEmpty, seen.insert(key).inserted { names.append(name) }
+            }
+        }
+        var inMeetingPeople: [MeetingParticipantDraft] = []
+        var seenPeopleKeys = Set<String>()
+        for participant in participants {
+            let name = MeetingContactIdentity.compactDisplayName(
+                participant.displayName,
+                emailAddress: participant.emailAddress
+            )
+            let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty else { continue }
+            if seen.insert(key).inserted { names.append(name) }
+            if seenPeopleKeys.insert(key).inserted {
+                inMeetingPeople.append(
+                    MeetingParticipantDraft(
+                        participantIdentifier: participant.participantIdentifier,
+                        displayName: name,
+                        emailAddress: participant.emailAddress,
+                        personID: participant.personID
+                    )
+                )
+            }
+        }
+        let profileByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        for speaker in speakers {
+            guard let name = speaker.profileName,
+                  let profileID = speaker.profileID,
+                  let profile = profileByID[profileID],
+                  let personID = profile.personID else { continue }
+            let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, seenPeopleKeys.insert(key).inserted else { continue }
+            inMeetingPeople.append(
+                MeetingParticipantDraft(
+                    participantIdentifier: personID,
+                    displayName: name,
+                    personID: personID
+                )
+            )
+        }
+        return LiveSpeakerDirectorySnapshot(
+            inMeetingNames: names,
+            inMeetingPeople: inMeetingPeople,
+            profiles: profiles,
+            knownPeople: knownPeople,
+            activeClusterLabels: speakers.map(\.label)
         )
     }
 }
@@ -350,6 +413,7 @@ struct LiveTranscriptParagraphView: View, Equatable {
                     currentAssignedName: assignedName,
                     sampleQuote: speakerQuote(from: paragraph.committed),
                     inMeetingNames: speakerDirectory?.inMeetingNames ?? [],
+                    inMeetingPeople: speakerDirectory?.inMeetingPeople ?? [],
                     profiles: speakerDirectory?.profiles ?? [],
                     knownPeople: speakerDirectory?.knownPeople ?? [],
                     activeClusterLabels: speakerDirectory?.activeClusterLabels ?? [],
@@ -656,6 +720,7 @@ struct LiveSpeakerBar: View {
                     currentClusterLabel: targetCluster,
                     currentAssignedName: assignedName,
                     inMeetingNames: directory.inMeetingNames,
+                    inMeetingPeople: directory.inMeetingPeople,
                     profiles: directory.profiles,
                     knownPeople: directory.knownPeople,
                     activeClusterLabels: directory.activeClusterLabels,
@@ -808,6 +873,7 @@ struct LiveSpeakerBar: View {
                 currentClusterLabel: nil,
                 currentAssignedName: nil,
                 inMeetingNames: directory.inMeetingNames,
+                inMeetingPeople: directory.inMeetingPeople,
                 profiles: directory.profiles,
                 knownPeople: directory.knownPeople,
                 activeClusterLabels: directory.activeClusterLabels,

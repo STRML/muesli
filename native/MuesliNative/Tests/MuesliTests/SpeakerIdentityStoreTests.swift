@@ -740,4 +740,260 @@ struct SpeakerIdentityStoreTests {
         #expect(restored == 1)
         #expect(try count(store, "SELECT COUNT(*) FROM speaker_voiceprints WHERE profile_id = \(alex.id) AND source_meeting_id = \(meetingID)") == 1)
     }
+
+    @Test("N:1 merged speaker profiles combine voiceprints under one representative profile and undo cleanly")
+    func nToOneMergedSpeakerProfilesGroupVoiceprints() throws {
+        let store = try makeStore()
+        let m1 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: first")
+        let m2 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: second")
+
+        _ = try store.recordMeetingSpeakers(meetingID: m1, observations: [observation("Speaker 1", unit(0))], renderNames: true)
+        _ = try store.assignSpeaker(meetingID: m1, label: "Speaker 1", name: "Brian Appelman")
+
+        // Second recording of the same voice under an email-named profile (cosine ~0.90 with unit(0)).
+        var secondSample = Array(repeating: Float(0), count: 8)
+        secondSample[0] = 0.9
+        secondSample[1] = 0.4358899
+        _ = try store.recordMeetingSpeakers(meetingID: m2, observations: [observation("Speaker 1", secondSample)], renderNames: true)
+        _ = try store.assignSpeaker(meetingID: m2, label: "Speaker 1", name: "brian@v12investments.com")
+
+        let people = try store.listMeetingPeople(matching: "")
+        let canonical = try #require(people.first(where: { $0.displayName == "Brian Appelman" }))
+        let aliasPerson = try #require(people.first(where: { $0.displayName == "brian@v12investments.com" }))
+
+        let batchID = try store.mergeMeetingPeople(
+            targetID: canonical.id,
+            sourceIDs: [aliasPerson.id],
+            canonicalDisplayName: "Brian Appelman",
+            requireEvidence: false
+        )
+
+        // Both voiceprints are grouped under Brian Appelman's representative profile.
+        let grouped = try store.savedVoiceprintProfiles()
+        #expect(grouped.count == 1)
+        #expect(grouped[0].name == "Brian Appelman")
+        #expect(grouped[0].voiceprints.count == 2)
+
+        // Matching voice from the second recording resolves to Brian Appelman.
+        let m3 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: third")
+        let matched = try store.recordMeetingSpeakers(meetingID: m3, observations: [observation("Speaker 1", secondSample)], renderNames: true)
+        #expect(matched["Speaker 1"] == "Brian Appelman")
+
+        // Undo splits the N:1 pointer back losslessly.
+        try store.undoMeetingPeopleMerge(id: batchID)
+        let afterUndo = try store.savedVoiceprintProfiles()
+        #expect(afterUndo.count == 2)
+    }
+
+    @Test("N:1 group exclusion blocks double-matching a merged person, forgetPersonVoiceprints clears all profiles, stale personID fails closed")
+    func nToOneGroupExclusionForgetAllAndStalePersonID() throws {
+        let store = try makeStore()
+        let m1 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: a")
+        let m2 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: b")
+
+        _ = try store.recordMeetingSpeakers(meetingID: m1, observations: [observation("Speaker 1", unit(0))], renderNames: true)
+        let aRes = try store.assignSpeaker(meetingID: m1, label: "Speaker 1", name: "Brian Appelman")
+
+        // Use a near-parallel vector (cosine ~0.90) with renderNames: false so m2 stays distinct until
+        // named "Brian Alt", and once merged the combined group scores > 0.65 on unit(0).
+        var nearUnit0 = Array(repeating: Float(0), count: 8)
+        nearUnit0[0] = 0.9
+        nearUnit0[1] = 0.4358899
+        _ = try store.recordMeetingSpeakers(meetingID: m2, observations: [observation("Speaker 1", nearUnit0)], renderNames: false)
+        let bRes = try store.assignSpeaker(meetingID: m2, label: "Speaker 1", name: "Brian Alt")
+
+        let people = try store.listMeetingPeople(matching: "Brian")
+        let pA = try #require(people.first(where: { $0.displayName == "Brian Appelman" }))
+        let pB = try #require(people.first(where: { $0.displayName == "Brian Alt" }))
+
+        _ = try store.mergeMeetingPeople(targetID: pA.id, sourceIDs: [pB.id], canonicalDisplayName: "Brian Appelman")
+
+        // SavedVoiceprintProfile exposes both memberProfileIDs for live exclusion.
+        let grouped = try store.savedVoiceprintProfiles()
+        #expect(grouped.count == 1)
+        #expect(grouped[0].memberProfileIDs == Set([aRes.profileID, bRes.profileID]))
+
+        // Control: WITHOUT explicit assignment, Speaker 2 DOES match Brian Appelman (kills vacuous test mutant M8).
+        let mControl = try insertMeeting(store, transcript: "[10:00:01] Speaker 2: control")
+        let controlMatched = try store.recordMeetingSpeakers(
+            meetingID: mControl,
+            observations: [observation("Speaker 2", unit(0))],
+            renderNames: true
+        )
+        #expect(controlMatched["Speaker 2"] == "Brian Appelman")
+
+        // Explicitly assigning absorbed profile bRes to Speaker 1 excludes the entire person from matching Speaker 2.
+        let m3 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: hi\n[10:00:02] Speaker 2: hey")
+        let matched = try store.recordMeetingSpeakers(
+            meetingID: m3,
+            observations: [
+                MeetingSpeakerObservation(label: "Speaker 1", centroid: unit(0), speechSeconds: 20, assignedProfileID: bRes.profileID),
+                observation("Speaker 2", unit(0)),
+            ],
+            renderNames: true
+        )
+        #expect(matched["Speaker 1"] == "Brian Alt")
+        #expect(matched["Speaker 2"] == nil)
+
+        // Passing merged/stale personID pB fails closed with personNotFound (never enrolls onto another person).
+        #expect(throws: DictationStoreError.self) {
+            try store.assignSpeaker(meetingID: m3, label: "Speaker 2", name: "Brian Appelman", personID: pB.id)
+        }
+
+        // forgetPersonVoiceprints removes voiceprints from BOTH linked profiles.
+        try store.forgetPersonVoiceprints(personID: pA.id)
+        #expect(try store.savedVoiceprintProfiles().isEmpty)
+        #expect(try store.meetingPersonDetail(id: pA.id)?.totalVoiceprintCount == 0)
+    }
+
+    @Test("assignSpeaker fails closed when picker selects a namesake owned by another person")
+    func namesakeSpeakerAssignmentFailsClosed() throws {
+        let store = try makeStore()
+        let m1 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: hi")
+        _ = try store.recordMeetingSpeakers(meetingID: m1, observations: [observation("Speaker 1", unit(0))], renderNames: true)
+        _ = try store.assignSpeaker(meetingID: m1, label: "Speaker 1", name: "Brian")
+
+        // Create a distinct second person named "Brian" from calendar.
+        let m2 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: hello")
+        try store.reconcileCalendarMeetingParticipants(
+            meetingID: m2,
+            participants: [MeetingParticipantDraft(participantIdentifier: "email:other-brian@example.test", displayName: "Brian", emailAddress: "other-brian@example.test")]
+        )
+        let otherBrian = try #require(try store.listMeetingPeople(matching: "other-brian@example.test").first)
+        _ = try store.recordMeetingSpeakers(meetingID: m2, observations: [observation("Speaker 1", unit(1))], renderNames: true)
+
+        #expect(throws: SpeakerIdentityError.nameOwnedByAnotherPerson) {
+            try store.assignSpeaker(meetingID: m2, label: "Speaker 1", name: "Brian", personID: otherBrian.id)
+        }
+
+        // Live-assigned observation for otherBrian must also refuse to bind/enroll onto the first Brian's profile
+        // even when the audio vector matches the first Brian's voiceprint (no fallthrough to automatic matching)
+        // and even when an observation pairs a conflicting assignedProfileID with otherBrian's personID!
+        let m3 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: live hello\n[10:00:05] Speaker 2: live hi")
+        let firstProfileBefore = try #require(try store.speakerProfiles().first(where: { $0.name == "Brian" }))
+        let liveObs = MeetingSpeakerObservation(
+            label: "Speaker 1",
+            centroid: unit(0),
+            speechSeconds: 60,
+            assignedName: "Brian",
+            assignedProfileID: nil,
+            assignedPersonID: otherBrian.id
+        )
+        let conflictingProfileObs = MeetingSpeakerObservation(
+            label: "Speaker 2",
+            centroid: unit(0),
+            speechSeconds: 60,
+            assignedName: "Brian",
+            assignedProfileID: firstProfileBefore.id,
+            assignedPersonID: otherBrian.id
+        )
+        let recognized = try store.recordMeetingSpeakers(
+            meetingID: m3,
+            observations: [liveObs, conflictingProfileObs],
+            renderNames: false
+        )
+        #expect(recognized["Speaker 1"] == nil)
+        #expect(recognized["Speaker 2"] == nil)
+        let m3Speakers = try store.meetingSpeakers(meetingID: m3)
+        #expect(m3Speakers.allSatisfy { $0.profileID == nil })
+        let firstProfileAfter = try #require(try store.speakerProfiles().first(where: { $0.id == firstProfileBefore.id }))
+        #expect(firstProfileAfter.voiceprintCount == firstProfileBefore.voiceprintCount)
+
+        // When renderNames == true, a rejected explicit live assignment keeps transcript label == meeting_speakers.label
+        // ("Brian"), stays unbound (profileID == nil, never hijacked by another matching voiceprint "OtherVoice"),
+        // and can be renamed post-call with full transcript rewrite and voiceprint enrollment.
+        let mOther = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: other voice")
+        _ = try store.recordMeetingSpeakers(meetingID: mOther, observations: [observation("Speaker 1", unit(2))], renderNames: true)
+        _ = try store.assignSpeaker(meetingID: mOther, label: "Speaker 1", name: "OtherVoice")
+
+        let m4 = try insertMeeting(store, transcript: "[10:00:01] Brian: hello from attendee\n[10:00:05] Speaker 2: second speaker")
+        let rendered = try store.recordMeetingSpeakers(
+            meetingID: m4,
+            observations: [
+                MeetingSpeakerObservation(
+                    label: "Speaker 1",
+                    centroid: unit(2), // matches OtherVoice — must NOT hijack explicit live assignment
+                    speechSeconds: 60,
+                    assignedName: "Brian",
+                    assignedProfileID: nil,
+                    assignedPersonID: otherBrian.id
+                ),
+                MeetingSpeakerObservation(
+                    label: "Speaker 2",
+                    centroid: unit(3),
+                    speechSeconds: 60
+                ),
+            ],
+            renderNames: true
+        )
+        #expect(rendered["Speaker 1"] == "Brian")
+        let m4Speakers = try store.meetingSpeakers(meetingID: m4)
+        #expect(m4Speakers.count == 2)
+        let unboundBrianRow = try #require(m4Speakers.first(where: { $0.label == "Brian" }))
+        #expect(unboundBrianRow.profileID == nil)
+
+        // Assigning Speaker 2 to saved Brian B with allowMerge: true must NOT merge into the unbound Brian A row
+        // or enroll Brian A's audio onto Brian B's voiceprint!
+        #expect(throws: SpeakerIdentityError.nameInUseInMeeting) {
+            try store.assignSpeaker(meetingID: m4, label: "Speaker 2", name: "Brian", allowMerge: true)
+        }
+        let firstProfileAfterConflict = try #require(try store.speakerProfiles().first(where: { $0.id == firstProfileBefore.id }))
+        #expect(firstProfileAfterConflict.voiceprintCount == firstProfileBefore.voiceprintCount)
+
+        // Post-call rename from either Speakers panel or transcript chip rewrites transcript cleanly.
+        let renamed = try store.assignSpeaker(meetingID: m4, label: "Brian", name: "Zed Fix")
+        #expect(renamed.transcriptRewritten)
+        #expect(renamed.voiceprintStored)
+        #expect(try rawTranscript(store, m4).contains("Zed Fix: hello from attendee"))
+        #expect(!(try rawTranscript(store, m4).contains("Brian: hello from attendee")))
+        let firstProfileFinal = try #require(try store.speakerProfiles().first(where: { $0.id == firstProfileBefore.id }))
+        #expect(firstProfileFinal.voiceprintCount == firstProfileBefore.voiceprintCount)
+
+        // Same-meeting collision: bound Brian B + rejected lowercase "brian" A keeps bound row intact,
+        // keeps A on "Speaker 2", and returns rendered["Speaker 2"] == "Speaker 2" to override liveClusterNames.
+        let m5 = try insertMeeting(store, transcript: "[10:00:01] Speaker 1: B\n[10:00:05] Speaker 2: A")
+        let m5Rendered = try store.recordMeetingSpeakers(
+            meetingID: m5,
+            observations: [
+                MeetingSpeakerObservation(
+                    label: "Speaker 1",
+                    centroid: unit(0),
+                    speechSeconds: 60,
+                    assignedName: "Brian",
+                    assignedProfileID: firstProfileBefore.id
+                ),
+                MeetingSpeakerObservation(
+                    label: "Speaker 2",
+                    centroid: unit(1),
+                    speechSeconds: 60,
+                    assignedName: "brian",
+                    assignedProfileID: nil,
+                    assignedPersonID: otherBrian.id
+                ),
+            ],
+            renderNames: true
+        )
+        #expect(m5Rendered["Speaker 1"] == "Brian")
+        #expect(m5Rendered["Speaker 2"] == "Speaker 2")
+        let m5Speakers = try store.meetingSpeakers(meetingID: m5)
+        #expect(m5Speakers.first(where: { $0.label == "Brian" })?.profileID == firstProfileBefore.id)
+        #expect(m5Speakers.first(where: { $0.label == "Speaker 2" })?.profileID == nil)
+    }
+
+    @Test("validatedSpeakerName rejects overlong, control/BiDi, and Local Speaker names")
+    func validatedSpeakerNameHardening() {
+        #expect(throws: SpeakerIdentityError.reservedName) {
+            _ = try DictationStore.validatedSpeakerName(String(repeating: "a", count: 65))
+        }
+        #expect(throws: SpeakerIdentityError.reservedName) {
+            _ = try DictationStore.validatedSpeakerName("Local Speaker 2")
+        }
+        #expect(throws: SpeakerIdentityError.reservedName) {
+            _ = try DictationStore.validatedSpeakerName("Speaker  1")
+        }
+        #expect(throws: SpeakerIdentityError.reservedName) {
+            _ = try DictationStore.validatedSpeakerName("Alex\u{202E}Admin")
+        }
+        #expect((try? DictationStore.validatedSpeakerName("Brian Appelman")) == "Brian Appelman")
+    }
 }

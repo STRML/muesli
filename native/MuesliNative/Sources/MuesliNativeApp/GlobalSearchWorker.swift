@@ -47,14 +47,31 @@ actor GlobalSearchWorker {
         try searchResponse(query).matches()
     }
 
-    func people(matching query: String) throws -> [MeetingParticipantDraft] {
+    private func preparePeopleIndex() throws {
         _ = try mainMonitor.revision()
         if mainIdentity != mainMonitor.fileIdentity {
             service = nil; peopleIndex = nil; mainIdentity = mainMonitor.fileIdentity
         }
         if peopleIndex == nil { peopleIndex = try GlobalSearchIndex(databaseURL: databaseURL) }
         try peopleIndex?.installAvailableSources()
+    }
+
+    func people(matching query: String) throws -> [MeetingParticipantDraft] {
+        try preparePeopleIndex()
         return try DictationStore(databaseURL: databaseURL, readOnly: true).searchMeetingPeople(query: query, limit: 100)
+    }
+
+    func listPeople(matching query: String) throws -> [MeetingPersonSummary] {
+        try preparePeopleIndex()
+        return try DictationStore(databaseURL: databaseURL, readOnly: true).listMeetingPeople(matching: query, limit: 150)
+    }
+
+    func personDetail(id: String) throws -> MeetingPersonDetail? {
+        try DictationStore(databaseURL: databaseURL, readOnly: true).meetingPersonDetail(id: id)
+    }
+
+    func recommendedMergePlan(for personIDs: [String]) throws -> MeetingPeopleMergeRecommendation {
+        try DictationStore(databaseURL: databaseURL, readOnly: true).recommendedMergePlan(for: personIDs)
     }
 
     func duplicatePeople() throws -> [DuplicateMeetingPeople] {
@@ -65,12 +82,59 @@ actor GlobalSearchWorker {
         try DictationStore(databaseURL: databaseURL, readOnly: true).meetingPeopleMergeHistory()
     }
 
-    func mergePeople(targetID: String, sourceID: String) throws {
-        try DictationStore(databaseURL: databaseURL).mergeMeetingPeople(targetID: targetID, sourceID: sourceID)
+    @discardableResult
+    func mergePeople(
+        targetID: String,
+        sourceIDs: [String],
+        canonicalDisplayName: String? = nil,
+        requireEvidence: Bool = false
+    ) throws -> String {
+        try DictationStore(databaseURL: databaseURL).mergeMeetingPeople(
+            targetID: targetID,
+            sourceIDs: sourceIDs,
+            canonicalDisplayName: canonicalDisplayName,
+            requireEvidence: requireEvidence
+        )
     }
 
     func undoPeopleMerge(id: String) throws {
         try DictationStore(databaseURL: databaseURL).undoMeetingPeopleMerge(id: id)
+    }
+
+    func updatePersonDisplayName(id: String, name: String) throws {
+        try DictationStore(databaseURL: databaseURL).updateMeetingPersonDisplayName(id: id, name: name)
+    }
+
+    func addPersonEmail(personID: String, email: String, label: String?) throws {
+        try DictationStore(databaseURL: databaseURL).addMeetingPersonEmail(personID: personID, email: email, label: label)
+    }
+
+    func removePersonEmail(personID: String, email: String, sourceIdentifier: String) throws {
+        try DictationStore(databaseURL: databaseURL).removeMeetingPersonEmail(personID: personID, email: email, sourceIdentifier: sourceIdentifier)
+    }
+
+    func addPersonPhone(personID: String, phone: String, label: String?) throws {
+        try DictationStore(databaseURL: databaseURL).addMeetingPersonPhone(personID: personID, phone: phone, label: label)
+    }
+
+    func removePersonPhone(personID: String, normalizedPhone: String, sourceIdentifier: String) throws {
+        try DictationStore(databaseURL: databaseURL).removeMeetingPersonPhone(personID: personID, normalizedPhone: normalizedPhone, sourceIdentifier: sourceIdentifier)
+    }
+
+    func addPersonAlias(personID: String, alias: String) throws {
+        try DictationStore(databaseURL: databaseURL).addMeetingPersonAlias(personID: personID, alias: alias)
+    }
+
+    func removePersonAlias(personID: String, alias: String, sourceIdentifier: String) throws {
+        try DictationStore(databaseURL: databaseURL).removeMeetingPersonAlias(personID: personID, alias: alias, sourceIdentifier: sourceIdentifier)
+    }
+
+    func forgetPersonVoiceprints(personID: String) throws {
+        try DictationStore(databaseURL: databaseURL).forgetPersonVoiceprints(personID: personID)
+    }
+
+    func deletePersonVoiceProfiles(personID: String) throws {
+        try DictationStore(databaseURL: databaseURL).deletePersonVoiceProfiles(personID: personID)
     }
 
     func searchResponse(_ query: GlobalSearchQuery) throws -> GlobalSearchResponse {

@@ -264,7 +264,21 @@ public final class GlobalSearchIndex: @unchecked Sendable {
         let kinds = query.kinds.subtracting(excluded).filter { query.person == nil || $0 == .meeting }.map(\.rawValue).sorted()
         guard !kinds.isEmpty else { return [] }
         let appClause = query.app == nil ? "" : " AND (d.bundle_id=? COLLATE NOCASE OR d.app_name=? COLLATE NOCASE)"
-        let personClause = query.person == nil ? "" : " AND EXISTS (SELECT 1 FROM meeting_participants p WHERE p.meeting_id=CAST(d.source_id AS INTEGER) AND p.is_suppressed=0 AND " + (query.person?.personID == nil ? "p.participant_identifier=?" : "p.person_id=?") + ")"
+        let personClause: String
+        if let person = query.person {
+            if person.personID != nil {
+                personClause = """
+                     AND (
+                        EXISTS (SELECT 1 FROM meeting_participants p WHERE p.meeting_id=CAST(d.source_id AS INTEGER) AND p.is_suppressed=0 AND p.person_id=?)
+                        OR EXISTS (SELECT 1 FROM meeting_speakers ms JOIN speaker_profiles sp ON sp.id=ms.profile_id WHERE ms.meeting_id=CAST(d.source_id AS INTEGER) AND sp.person_id=?)
+                    )
+                    """
+            } else {
+                personClause = " AND EXISTS (SELECT 1 FROM meeting_participants p WHERE p.meeting_id=CAST(d.source_id AS INTEGER) AND p.is_suppressed=0 AND p.participant_identifier=?)"
+            }
+        } else {
+            personClause = ""
+        }
         let revision = try dataVersion()
         let limit = max(1, min(200, query.limit))
         let batchSize = limit
@@ -288,7 +302,12 @@ public final class GlobalSearchIndex: @unchecked Sendable {
             for kind in kinds { bind(kind, s, slot); slot += 1 }
             if let app = query.app { bind(app, s, slot); bind(app, s, slot + 1); slot += 2 }
             if let person = query.person {
-                bind(person.personID ?? person.participantIdentifier, s, slot); slot += 1
+                if let personID = person.personID {
+                    bind(personID, s, slot); slot += 1
+                    bind(personID, s, slot); slot += 1
+                } else {
+                    bind(person.participantIdentifier, s, slot); slot += 1
+                }
             }
             sqlite3_bind_int(s, slot, Int32(batchSize))
             sqlite3_bind_int64(s, slot + 1, Int64(offset))

@@ -307,6 +307,29 @@ struct LiveVoiceprintMatcherTests {
         #expect(extractor.callCount == 1)
     }
 
+    @Test("coordinator excludes entire merged N:1 person group when a member profile is already assigned")
+    func coordinatorExcludesMergedMemberProfileGroup() async throws {
+        let aliceVector = unitVector(primaryIndex: 0)
+        // Representative profile is 1 ("Alice"), merged with absorbed profile 99 ("Alice Alt").
+        let profiles = [
+            LiveVoiceprintProfile(id: 1, name: "Alice", voiceprints: [aliceVector], memberProfileIDs: [1, 99])
+        ]
+        let extractor = MockExtractor { _ in .centroid(aliceVector) }
+        let coordinator = LiveVoiceprintCoordinator(
+            extractor: extractor,
+            sliceAudio: { _ in [Float](repeating: 0.1, count: 16_000) }
+        )
+
+        var store = LiveMeetingSpeakerStore()
+        _ = store.appendTurn(source: "Others", startSeconds: 0, endSeconds: 12, timestampLabel: "10:00:00", liveClusterID: "Speaker 1", text: "One")
+        _ = store.appendTurn(source: "Others", startSeconds: 12, endSeconds: 24, timestampLabel: "10:00:12", liveClusterID: "Speaker 2", text: "Two")
+
+        // Assigning absorbed member profile 99 to Speaker 1 must block representative profile 1 from matching Speaker 2.
+        _ = try store.assignCluster("Speaker 1", to: .savedProfile(id: 99, name: "Alice Alt"))
+        let matches = await coordinator.evaluate(store: store, profiles: profiles, isPrivate: false)
+        #expect(matches.isEmpty)
+    }
+
     @Test("coordinator does not consume attempts when diarizer extractor is unavailable")
     func coordinatorPreservesAttemptsWhenUnavailable() async {
         let aliceVector = unitVector(primaryIndex: 0)

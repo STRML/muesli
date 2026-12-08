@@ -144,6 +144,7 @@ enum LiveSpeakerReconciler {
             let entryID: String
             let displayName: String
             let profileID: Int64?
+            let personID: String?
             var intervals: [LiveSpeakerInterval]
         }
         var targetsByEntryID: [String: TargetGroup] = [:]
@@ -157,13 +158,14 @@ enum LiveSpeakerReconciler {
                     entryID: assignment.targetEntryID,
                     displayName: assignment.displayName,
                     profileID: assignment.profileID,
+                    personID: assignment.personID,
                     intervals: assignment.intervals
                 )
             }
         }
 
         let segmentsBySpeakerID = Dictionary(grouping: diarizationSegments, by: \.speakerId)
-        var liveAssignedByBaseLabel: [String: (name: String, profileID: Int64?)] = [:]
+        var liveAssignedByBaseLabel: [String: (name: String, profileID: Int64?, personID: String?)] = [:]
         var liveClusterNames: [String: String] = [:]
 
         for (rawSpeakerID, baseLabel) in baseLabels {
@@ -191,7 +193,7 @@ enum LiveSpeakerReconciler {
                 continue
             }
 
-            liveAssignedByBaseLabel[baseLabel] = (best.target.displayName, best.target.profileID)
+            liveAssignedByBaseLabel[baseLabel] = (best.target.displayName, best.target.profileID, best.target.personID)
             liveClusterNames[baseLabel] = best.target.displayName
         }
 
@@ -202,7 +204,8 @@ enum LiveSpeakerReconciler {
                     centroid: observation.centroid,
                     speechSeconds: observation.speechSeconds,
                     assignedName: assigned.name,
-                    assignedProfileID: assigned.profileID
+                    assignedProfileID: assigned.profileID,
+                    assignedPersonID: assigned.personID
                 )
             }
             return observation
@@ -253,6 +256,7 @@ enum LiveSpeakerReconciler {
             let speakerKey: String
             let displayName: String
             let profileID: Int64?
+            let personID: String?
             let isExplicitName: Bool
             let start: TimeInterval
             let end: TimeInterval
@@ -270,6 +274,7 @@ enum LiveSpeakerReconciler {
                         speakerKey: "entry:\(override.targetEntryID)",
                         displayName: override.displayName,
                         profileID: override.profileID,
+                        personID: override.personID,
                         isExplicitName: true,
                         start: turn.startSeconds,
                         end: end
@@ -284,6 +289,7 @@ enum LiveSpeakerReconciler {
                             speakerKey: "entry:\(assigned.targetEntryID)",
                             displayName: assigned.displayName,
                             profileID: assigned.profileID,
+                            personID: assigned.personID,
                             isExplicitName: true,
                             start: turn.startSeconds,
                             end: end
@@ -298,6 +304,7 @@ enum LiveSpeakerReconciler {
                             speakerKey: "cluster:\(cluster)",
                             displayName: cluster,
                             profileID: nil,
+                            personID: nil,
                             isExplicitName: false,
                             start: turn.startSeconds,
                             end: end
@@ -331,14 +338,14 @@ enum LiveSpeakerReconciler {
             for: syntheticSegments,
             startingNumber: startingSpeakerNumber
         )
-        var metadataByKey: [String: (name: String, profileID: Int64?, isExplicit: Bool, seconds: Double)] = [:]
+        var metadataByKey: [String: (name: String, profileID: Int64?, personID: String?, isExplicit: Bool, seconds: Double)] = [:]
         for turn in resolvedTurns {
             let duration = max(0, turn.end - turn.start)
             if var existing = metadataByKey[turn.speakerKey] {
                 existing.seconds += duration
                 metadataByKey[turn.speakerKey] = existing
             } else {
-                metadataByKey[turn.speakerKey] = (turn.displayName, turn.profileID, turn.isExplicitName, duration)
+                metadataByKey[turn.speakerKey] = (turn.displayName, turn.profileID, turn.personID, turn.isExplicitName, duration)
             }
         }
 
@@ -362,7 +369,8 @@ enum LiveSpeakerReconciler {
                     centroid: nil,
                     speechSeconds: meta.seconds,
                     assignedName: meta.isExplicit ? meta.name : nil,
-                    assignedProfileID: meta.isExplicit ? meta.profileID : nil
+                    assignedProfileID: meta.isExplicit ? meta.profileID : nil,
+                    assignedPersonID: meta.isExplicit ? meta.personID : nil
                 )
             )
         }

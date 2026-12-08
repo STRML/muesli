@@ -71,6 +71,63 @@ struct SpeakerPickerTests {
         #expect(output.candidates[2].participantIdentifier == "c2")
     }
 
+    @Test("unmerged same-name calendar attendee and saved voice profile stay deterministic regardless of UUID sort order")
+    func unmergedNamesakeAttendeeAndSavedProfileDeterministicAcrossSortOrders() {
+        for (voiceID, calendarID) in [("person:0001", "person:9999"), ("person:9999", "person:0001")] {
+            let voiceProfile = SpeakerProfileSummary(id: 7, name: "Dana Lee", voiceprintCount: 2, meetingCount: 1, personID: voiceID)
+            let calendarDraft = MeetingParticipantDraft(
+                participantIdentifier: calendarID,
+                displayName: "Dana Lee",
+                emailAddress: "dana@corp.test",
+                personID: calendarID
+            )
+            let voiceDraft = MeetingParticipantDraft(
+                participantIdentifier: voiceID,
+                displayName: "Dana Lee",
+                personID: voiceID
+            )
+            let knownSorted = [calendarDraft, voiceDraft].sorted { $0.participantIdentifier < $1.participantIdentifier }
+            let output = SpeakerPickerFilter.filter(
+                query: "",
+                inMeetingNames: ["Dana Lee"],
+                inMeetingPeople: [calendarDraft],
+                profiles: [voiceProfile],
+                knownPeople: knownSorted
+            )
+
+            // Both rows are deterministically visible: In Meeting carries calendarID (no stolen profileID),
+            // and Saved Profiles keeps the saved voice profile selectable!
+            let inMeeting = output.candidates.first(where: { $0.section == .inMeeting })
+            let saved = output.candidates.first(where: { $0.section == .savedProfiles })
+            #expect(inMeeting?.participantIdentifier == calendarID)
+            #expect(inMeeting?.profileID == nil)
+            #expect(inMeeting?.subtitle == "dana@corp.test")
+            #expect(saved?.profileID == 7)
+            #expect(saved?.displayName == "Dana Lee")
+        }
+
+        // Once merged into the same canonical personID, they collapse cleanly into one In Meeting row!
+        let mergedID = "person:merged"
+        let mergedProfile = SpeakerProfileSummary(id: 7, name: "Dana Lee", voiceprintCount: 2, meetingCount: 1, personID: mergedID)
+        let mergedDraft = MeetingParticipantDraft(
+            participantIdentifier: mergedID,
+            displayName: "Dana Lee",
+            emailAddress: "dana@corp.test",
+            personID: mergedID
+        )
+        let mergedOutput = SpeakerPickerFilter.filter(
+            query: "",
+            inMeetingNames: ["Dana Lee"],
+            inMeetingPeople: [mergedDraft],
+            profiles: [mergedProfile],
+            knownPeople: [mergedDraft]
+        )
+        #expect(mergedOutput.candidates.count == 1)
+        #expect(mergedOutput.candidates[0].section == .inMeeting)
+        #expect(mergedOutput.candidates[0].profileID == 7)
+        #expect(mergedOutput.candidates[0].participantIdentifier == mergedID)
+    }
+
     @Test("saved profile subtitles omit 0 voiceprints clutter and show positive counts")
     func savedProfileSubtitles() {
         let output = SpeakerPickerFilter.filter(
@@ -355,5 +412,176 @@ struct SpeakerPickerTests {
 
         #expect(MeetingParticipantQuickAddFilter.isAlreadyAttached(name: "  blair hosie ", in: existing))
         #expect(!MeetingParticipantQuickAddFilter.isAlreadyAttached(name: "Ken", in: existing))
+    }
+
+    @Test("saved-meeting and live directory snapshots keep unmerged same-name attendee and saved voice deterministic")
+    func savedMeetingTranscriptSnapshotIsDeterministicAcrossUnmergedSameNamePeople() {
+        for (voicePersonID, attendeePersonID) in [
+            ("person:aaa-voice", "person:zzz-cal"),
+            ("person:zzz-voice", "person:aaa-cal"),
+        ] {
+            let voiceProfile = SpeakerProfileSummary(
+                id: 7,
+                name: "Dana",
+                voiceprintCount: 2,
+                meetingCount: 1,
+                personID: voicePersonID
+            )
+            // Email-fallback attendee displayName compacts via compactDisplayName -> "dana", matching the saved voice name.
+            let participants = [
+                MeetingParticipant(
+                    meetingID: 42,
+                    participantIdentifier: "email:dana@example.test",
+                    displayName: "dana@example.test",
+                    emailAddress: "dana@example.test",
+                    insertionOrder: 0,
+                    personID: attendeePersonID
+                )
+            ]
+            // Simulate DictationStore.searchMeetingPeople ORDER BY display_name, person.id.
+            let knownPeople = [
+                MeetingParticipantDraft(participantIdentifier: voicePersonID, displayName: "Dana", personID: voicePersonID),
+                MeetingParticipantDraft(participantIdentifier: attendeePersonID, displayName: "dana", emailAddress: "dana@example.test", personID: attendeePersonID),
+            ].sorted { ($0.personID ?? "") < ($1.personID ?? "") }
+
+            let savedSnapshot = LiveSpeakerDirectorySnapshot.makeForSavedMeeting(
+                speakers: [MeetingSpeaker(label: "Speaker 1", profileID: nil, profileName: nil, hasVoiceprintSource: true, hasVoiceprintFromMeeting: false)],
+                profiles: [voiceProfile],
+                participants: participants,
+                knownPeople: knownPeople
+            )
+            let filtered = SpeakerPickerFilter.filter(
+                query: "",
+                currentClusterLabel: "Speaker 1",
+                inMeetingNames: savedSnapshot.inMeetingNames,
+                inMeetingPeople: savedSnapshot.inMeetingPeople,
+                profiles: savedSnapshot.profiles,
+                knownPeople: savedSnapshot.knownPeople,
+                activeClusterLabels: savedSnapshot.activeClusterLabels
+            )
+            let inMeetingRow = filtered.candidates.first { $0.section == .inMeeting && $0.displayName.caseInsensitiveCompare("dana") == .orderedSame }
+            let savedVoiceRow = filtered.candidates.first { $0.section == .savedProfiles && $0.profileID == 7 }
+            #expect(inMeetingRow?.participantIdentifier == "email:dana@example.test")
+            #expect(inMeetingRow?.personID == attendeePersonID)
+            #expect(inMeetingRow?.profileID == nil)
+            #expect(savedVoiceRow?.displayName == "Dana")
+            #expect(savedVoiceRow?.personID == voicePersonID)
+            #expect(savedVoiceRow?.participantIdentifier != "email:dana@example.test")
+
+            var liveStore = LiveMeetingSpeakerStore()
+            liveStore.syncParticipants(participants)
+            let liveSnapshot = LiveSpeakerDirectorySnapshot.make(
+                store: liveStore,
+                profiles: [voiceProfile],
+                participants: participants
+            )
+            #expect(liveSnapshot.inMeetingPeople.first?.participantIdentifier == "email:dana@example.test")
+            #expect(liveSnapshot.inMeetingPeople.first?.personID == attendeePersonID)
+            #expect(liveSnapshot.inMeetingPeople.first?.displayName == "dana")
+
+            // Adding the email-only attendee via live picker must deduplicate against the synced roster entry
+            // (preserving its source participantIdentifier for removal) and carry personID into reconciliation.
+            let added = try? liveStore.addSpeaker(
+                name: liveSnapshot.inMeetingPeople[0].displayName,
+                profileID: nil,
+                participantIdentifier: liveSnapshot.inMeetingPeople[0].participantIdentifier,
+                personID: liveSnapshot.inMeetingPeople[0].personID
+            )
+            let participantEntries = liveStore.entries.filter { !$0.isSelf && !$0.isGenericCluster }
+            #expect(participantEntries.count == 1)
+            #expect(added?.participantIdentifier == "email:dana@example.test")
+            #expect(added?.personID == attendeePersonID)
+
+            // Assigning saved namesake Dana B to Speaker 1 while attendee Dana A is on the roster
+            // must NOT reuse Dana A's entry, and assigning Speaker 2 to Dana A keeps them separate!
+            _ = liveStore.appendTurn(
+                source: "Others",
+                startSeconds: 0,
+                endSeconds: 12,
+                timestampLabel: "00:00",
+                liveClusterID: "Speaker 1",
+                text: "Hello"
+            )
+            _ = liveStore.appendTurn(
+                source: "Others",
+                startSeconds: 13,
+                endSeconds: 25,
+                timestampLabel: "00:13",
+                liveClusterID: "Speaker 2",
+                text: "Hi there"
+            )
+            let savedAssigned = try? liveStore.assignCluster(
+                "Speaker 1",
+                to: .savedProfile(id: 7, name: "Dana", personID: voicePersonID)
+            )
+            let attendeeAssigned = try? liveStore.assignCluster(
+                "Speaker 2",
+                to: .participant(identifier: "email:dana@example.test", name: "Dana", personID: attendeePersonID)
+            )
+            #expect(savedAssigned?.id != attendeeAssigned?.id)
+            #expect(savedAssigned?.profileID == 7)
+            #expect(savedAssigned?.personID == voicePersonID)
+            #expect(attendeeAssigned?.profileID == nil)
+            #expect(attendeeAssigned?.personID == attendeePersonID)
+            let reconciled = LiveSpeakerReconciler.reconcile(
+                diarizationSegments: nil,
+                liveInput: liveStore.reconciliationSnapshot(),
+                speakerEmbeddings: [:]
+            )
+            #expect(reconciled.observations.contains(where: { $0.assignedProfileID == 7 && $0.assignedPersonID == voicePersonID }))
+            #expect(reconciled.observations.contains(where: { $0.assignedProfileID == nil && $0.assignedPersonID == attendeePersonID }))
+
+            // End-to-end check with formattingSpeakerNames when a same-meeting namesake collides with Dana B:
+            // storeNames overrides liveClusterNames so transcript label == speakers row label for BOTH speakers!
+            let formattingNames = reconciled.formattingSpeakerNames(
+                resolvedFromStore: ["Speaker 1": "Dana", "Speaker 2": "Speaker 2"],
+                renderNames: true
+            )
+            #expect(formattingNames["Speaker 1"] == "Dana")
+            #expect(formattingNames["Speaker 2"] == "Speaker 2")
+        }
+    }
+
+    @Test("duplicate directory pairs collapse into connected N-way groups so 3+ records merge in one step")
+    func duplicatePairsGroupIntoConnectedComponents() {
+        let pairs = [
+            DuplicateMeetingPeople(
+                first: MeetingParticipantDraft(participantIdentifier: "person:ken-1", displayName: "Ken Thwaites", personID: "person:ken-1"),
+                second: MeetingParticipantDraft(participantIdentifier: "person:ken-2", displayName: "Ken Thwaites", personID: "person:ken-2"),
+                evidence: "voice_profile_name"
+            ),
+            DuplicateMeetingPeople(
+                first: MeetingParticipantDraft(participantIdentifier: "person:ken-1", displayName: "Ken Thwaites", personID: "person:ken-1"),
+                second: MeetingParticipantDraft(participantIdentifier: "person:ken-3", displayName: "Ken Thwaites", personID: "person:ken-3"),
+                evidence: "meeting_speaker_name"
+            ),
+            DuplicateMeetingPeople(
+                first: MeetingParticipantDraft(participantIdentifier: "person:blair-1", displayName: "Blair Hosie", personID: "person:blair-1"),
+                second: MeetingParticipantDraft(participantIdentifier: "person:blair-2", displayName: "Blair Hosie", personID: "person:blair-2"),
+                evidence: "meeting_speaker_name"
+            ),
+            DuplicateMeetingPeople(
+                first: MeetingParticipantDraft(participantIdentifier: "person:brian-1", displayName: "Brian", personID: "person:brian-1"),
+                second: MeetingParticipantDraft(participantIdentifier: "person:brian-2", displayName: "Brian Appelman", personID: "person:brian-2"),
+                evidence: "brian@v12investments.com"
+            ),
+        ]
+
+        let groups = PeopleDuplicateGroup.grouped(from: pairs)
+        #expect(groups.count == 3)
+
+        let blair = groups.first { $0.personIDs.contains("person:blair-1") }
+        #expect(blair?.personIDs == ["person:blair-1", "person:blair-2"])
+        #expect(blair?.title == "Blair Hosie (2 records)")
+
+        let ken = groups.first { $0.personIDs.contains("person:ken-1") }
+        #expect(ken?.personIDs == ["person:ken-1", "person:ken-2", "person:ken-3"])
+        #expect(ken?.title == "Ken Thwaites (3 records)")
+        #expect(ken?.primaryEvidence == "meeting_speaker_name")
+
+        let brian = groups.first { $0.personIDs.contains("person:brian-1") }
+        #expect(brian?.personIDs == ["person:brian-1", "person:brian-2"])
+        #expect(brian?.title == "Brian · Brian Appelman")
+        #expect(brian?.primaryEvidence == "brian@v12investments.com")
     }
 }

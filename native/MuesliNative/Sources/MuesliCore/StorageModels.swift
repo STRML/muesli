@@ -672,6 +672,7 @@ public struct MeetingParticipant: Identifiable, Equatable, Sendable {
     public let displayName: String
     public let emailAddress: String?
     public let insertionOrder: Int
+    public let personID: String?
 
     public var id: String {
         "\(meetingID):\(participantIdentifier)"
@@ -682,13 +683,25 @@ public struct MeetingParticipant: Identifiable, Equatable, Sendable {
         participantIdentifier: String,
         displayName: String,
         emailAddress: String? = nil,
-        insertionOrder: Int
+        insertionOrder: Int,
+        personID: String? = nil
     ) {
         self.meetingID = meetingID
         self.participantIdentifier = participantIdentifier
         self.displayName = displayName
         self.emailAddress = emailAddress
         self.insertionOrder = insertionOrder
+        self.personID = personID
+    }
+}
+
+public struct MeetingPersonPhoneDraft: Equatable, Sendable {
+    public let displayPhone: String
+    public let label: String?
+
+    public init(displayPhone: String, label: String? = nil) {
+        self.displayPhone = displayPhone
+        self.label = label
     }
 }
 
@@ -697,6 +710,8 @@ public struct MeetingParticipantDraft: Equatable, Sendable {
     public let displayName: String
     public let emailAddress: String?
     public let emailAddresses: [String]
+    public let phoneNumbers: [MeetingPersonPhoneDraft]
+    public let aliases: [String]
     public let personID: String?
 
     public init(
@@ -704,13 +719,138 @@ public struct MeetingParticipantDraft: Equatable, Sendable {
         displayName: String,
         emailAddress: String? = nil,
         emailAddresses: [String] = [],
+        phoneNumbers: [MeetingPersonPhoneDraft] = [],
+        aliases: [String] = [],
         personID: String? = nil
     ) {
         self.participantIdentifier = participantIdentifier
         self.displayName = displayName
         self.emailAddress = emailAddress
         self.emailAddresses = emailAddresses
+        self.phoneNumbers = phoneNumbers
+        self.aliases = aliases
         self.personID = personID
+    }
+}
+
+public struct MeetingPersonEmail: Identifiable, Equatable, Sendable {
+    public let email: String
+    public let label: String?
+    public let sourceIdentifier: String
+    public var id: String { "\(email.lowercased())|\(sourceIdentifier)" }
+
+    public init(email: String, label: String? = nil, sourceIdentifier: String) {
+        self.email = email
+        self.label = label
+        self.sourceIdentifier = sourceIdentifier
+    }
+}
+
+public struct MeetingPersonPhone: Identifiable, Equatable, Sendable {
+    public let normalizedPhone: String
+    public let displayPhone: String
+    public let label: String?
+    public let sourceIdentifier: String
+    public var id: String { "\(normalizedPhone)|\(sourceIdentifier)" }
+
+    public init(normalizedPhone: String, displayPhone: String, label: String? = nil, sourceIdentifier: String) {
+        self.normalizedPhone = normalizedPhone
+        self.displayPhone = displayPhone
+        self.label = label
+        self.sourceIdentifier = sourceIdentifier
+    }
+}
+
+public struct MeetingPersonAlias: Identifiable, Equatable, Sendable {
+    public let alias: String
+    public let sourceIdentifier: String
+    public var id: String { "\(alias.lowercased())|\(sourceIdentifier)" }
+
+    public init(alias: String, sourceIdentifier: String) {
+        self.alias = alias
+        self.sourceIdentifier = sourceIdentifier
+    }
+}
+
+public struct MeetingPersonSummary: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let primaryEmail: String?
+    public let emailCount: Int
+    public let phoneCount: Int
+    public let voiceprintCount: Int
+    public let meetingCount: Int
+
+    public init(
+        id: String,
+        displayName: String,
+        primaryEmail: String?,
+        emailCount: Int,
+        phoneCount: Int,
+        voiceprintCount: Int,
+        meetingCount: Int
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.primaryEmail = primaryEmail
+        self.emailCount = emailCount
+        self.phoneCount = phoneCount
+        self.voiceprintCount = voiceprintCount
+        self.meetingCount = meetingCount
+    }
+}
+
+public struct MeetingPersonDetail: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let emails: [MeetingPersonEmail]
+    public let phones: [MeetingPersonPhone]
+    public let aliases: [MeetingPersonAlias]
+    public let speakerProfiles: [SpeakerProfileSummary]
+    public let totalVoiceprintCount: Int
+    public let meetingCount: Int
+    public let identifiers: [String]
+
+    public init(
+        id: String,
+        displayName: String,
+        emails: [MeetingPersonEmail],
+        phones: [MeetingPersonPhone],
+        aliases: [MeetingPersonAlias],
+        speakerProfiles: [SpeakerProfileSummary],
+        totalVoiceprintCount: Int,
+        meetingCount: Int,
+        identifiers: [String]
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.emails = emails
+        self.phones = phones
+        self.aliases = aliases
+        self.speakerProfiles = speakerProfiles
+        self.totalVoiceprintCount = totalVoiceprintCount
+        self.meetingCount = meetingCount
+        self.identifiers = identifiers
+    }
+
+    public var asParticipantDraft: MeetingParticipantDraft {
+        MeetingParticipantDraft(
+            participantIdentifier: id,
+            displayName: displayName,
+            emailAddress: emails.first?.email,
+            emailAddresses: emails.map(\.email),
+            personID: id
+        )
+    }
+}
+
+public struct MeetingPeopleMergeRecommendation: Equatable, Sendable {
+    public let targetID: String
+    public let canonicalDisplayName: String
+
+    public init(targetID: String, canonicalDisplayName: String) {
+        self.targetID = targetID
+        self.canonicalDisplayName = canonicalDisplayName
     }
 }
 
@@ -728,8 +868,13 @@ public struct MeetingPeopleMerge: Identifiable, Sendable, Equatable {
     public let id: String
     public let targetName: String
     public let sourceName: String
-    public init(id: String, targetName: String, sourceName: String) {
-        self.id = id; self.targetName = targetName; self.sourceName = sourceName
+    public let isBatch: Bool
+
+    public init(id: String, targetName: String, sourceName: String, isBatch: Bool = false) {
+        self.id = id
+        self.targetName = targetName
+        self.sourceName = sourceName
+        self.isBatch = isBatch
     }
 }
 

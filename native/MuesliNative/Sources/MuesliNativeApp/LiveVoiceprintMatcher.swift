@@ -9,6 +9,14 @@ struct LiveVoiceprintProfile: Sendable, Equatable {
     let id: Int64
     let name: String
     let voiceprints: [[Float]]
+    let memberProfileIDs: Set<Int64>
+
+    init(id: Int64, name: String, voiceprints: [[Float]], memberProfileIDs: Set<Int64>? = nil) {
+        self.id = id
+        self.name = name
+        self.voiceprints = voiceprints
+        self.memberProfileIDs = memberProfileIDs ?? [id]
+    }
 }
 
 /// Confident voiceprint match for a provisional live diarizer cluster.
@@ -443,7 +451,7 @@ actor LiveVoiceprintCoordinator {
                 attemptsByCluster[clusterID] = updatedState
             case .centroid(let centroid):
                 updatedState.attemptCount += 1
-                let availableProfiles = profiles.filter { !unavailableProfileIDs.contains($0.id) }
+                let availableProfiles = profiles.filter { $0.memberProfileIDs.isDisjoint(with: unavailableProfileIDs) }
                 guard !availableProfiles.isEmpty else {
                     attemptsByCluster[clusterID] = updatedState
                     continue
@@ -459,7 +467,7 @@ actor LiveVoiceprintCoordinator {
                    let profile = availableProfiles.first(where: { $0.id == matchedProfileID }) {
                     updatedState.matched = true
                     attemptsByCluster[clusterID] = updatedState
-                    unavailableProfileIDs.insert(matchedProfileID)
+                    unavailableProfileIDs.formUnion(profile.memberProfileIDs)
                     matches.append(LiveVoiceprintMatch(
                         clusterID: clusterID,
                         profileID: profile.id,
@@ -474,7 +482,7 @@ actor LiveVoiceprintCoordinator {
         return matches
     }
 
-    private static func activeAssignedProfileIDs(in store: LiveMeetingSpeakerStore) -> Set<Int64> {
+    static func activeAssignedProfileIDs(in store: LiveMeetingSpeakerStore) -> Set<Int64> {
         let explicitEntryIDs = Set(store.turns.compactMap(\.explicitSpeakerID))
         var assigned = Set<Int64>()
         for entry in store.entries where !entry.isSelf && !entry.isGenericCluster {

@@ -13,7 +13,7 @@ struct CalendarAttendee: Identifiable, Equatable, Sendable {
 
     init?(identifier: String?, displayName: String?, emailAddress: String?) {
         let normalizedEmail = Self.normalizedEmail(emailAddress ?? identifier)
-        let normalizedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedName = displayName.map { DictationStore.stripUnsupportedControlScalars($0, maxBytes: 256) } ?? ""
         let fallbackIdentifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedName = normalizedName.isEmpty ? (normalizedEmail ?? "") : normalizedName
         guard !resolvedName.isEmpty else { return nil }
@@ -41,11 +41,20 @@ struct CalendarAttendee: Identifiable, Equatable, Sendable {
 
     private static func normalizedEmail(_ candidate: String?) -> String? {
         var value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !value.isEmpty else { return nil }
         if value.lowercased().hasPrefix("mailto:") {
             value.removeFirst("mailto:".count)
+            if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                value = String(value[..<cut])
+            }
+            if let decoded = value.removingPercentEncoding {
+                value = decoded
+            }
+        } else if value.contains(":") {
+            // Reject all non-mailto URI schemes (e.g. contact:, sip:, tel:, https:, javascript:).
+            return nil
         }
-        guard value.contains("@") else { return nil }
-        return value.lowercased()
+        return try? DictationStore.normalizeEmailAddress(value, requireDotInDomain: false)
     }
 }
 
@@ -296,7 +305,8 @@ final class CalendarMonitor {
         let participants = [event.organizer].compactMap { $0 } + (event.attendees ?? [])
         let attendees = participants.compactMap { participant -> CalendarAttendee? in
             guard participant.participantType != .resource,
-                  participant.participantType != .room else { return nil }
+                  participant.participantType != .room,
+                  participant.participantType != .group else { return nil }
             return CalendarAttendee(
                 identifier: participant.url.absoluteString,
                 displayName: participant.name,

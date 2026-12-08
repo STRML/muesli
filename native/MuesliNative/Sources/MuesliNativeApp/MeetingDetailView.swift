@@ -2825,6 +2825,7 @@ private struct MeetingTranscriptView: View {
     var controller: MuesliController? = nil
     @State private var messages: [TranscriptChatMessage]
     @State private var speakerDirectory: LiveSpeakerDirectorySnapshot? = nil
+    @State private var speakerAssignmentError: String? = nil
 
     init(
         transcript: String,
@@ -2868,10 +2869,18 @@ private struct MeetingTranscriptView: View {
         guard let meetingID, let controller else { return nil }
         return { label, selection in
             Task {
-                try? await controller.assignPostCallSpeaker(meetingID: meetingID, label: label, selection: selection)
+                do {
+                    try await controller.assignPostCallSpeaker(meetingID: meetingID, label: label, selection: selection)
+                } catch {
+                    speakerAssignmentError = error.localizedDescription
+                }
                 await reloadSpeakerDirectory()
             }
         }
+    }
+
+    private var speakerAssignmentErrorBinding: Binding<Bool> {
+        Binding(get: { speakerAssignmentError != nil }, set: { if !$0 { speakerAssignmentError = nil } })
     }
 
     private var searchPeopleAction: (@MainActor (String) async -> [MeetingParticipantDraft])? {
@@ -2925,6 +2934,11 @@ private struct MeetingTranscriptView: View {
             if let id = notification.object as? Int64, id != meetingID { return }
             Task { await reloadSpeakerDirectory() }
         }
+        .alert("Couldn't Name Speaker", isPresented: speakerAssignmentErrorBinding) {
+            Button("OK", role: .cancel) { speakerAssignmentError = nil }
+        } message: {
+            Text(speakerAssignmentError ?? "")
+        }
         }
     }
 
@@ -2935,27 +2949,11 @@ private struct MeetingTranscriptView: View {
         async let participantsTask = (try? controller.meetingParticipants(meetingID: meetingID)) ?? []
         async let knownTask = (try? controller.globalSearchWorker.people(matching: "")) ?? []
         let (speakers, profiles, participants, known) = await (speakersTask, profilesTask, participantsTask, knownTask)
-        var names: [String] = []
-        var seen = Set<String>()
-        for speaker in speakers {
-            if let name = speaker.profileName {
-                let key = name.lowercased()
-                if seen.insert(key).inserted { names.append(name) }
-            }
-        }
-        for participant in participants {
-            let name = MeetingContactIdentity.compactDisplayName(
-                participant.displayName,
-                emailAddress: participant.emailAddress
-            )
-            let key = name.lowercased()
-            if !key.isEmpty, seen.insert(key).inserted { names.append(name) }
-        }
-        speakerDirectory = LiveSpeakerDirectorySnapshot(
-            inMeetingNames: names,
+        speakerDirectory = LiveSpeakerDirectorySnapshot.makeForSavedMeeting(
+            speakers: speakers,
             profiles: profiles,
-            knownPeople: known,
-            activeClusterLabels: speakers.map(\.label)
+            participants: participants,
+            knownPeople: known
         )
     }
 
@@ -3024,6 +3022,7 @@ struct TranscriptChatBubble: View {
                                 currentClusterLabel: speaker,
                                 currentAssignedName: assignedName,
                                 inMeetingNames: speakerDirectory?.inMeetingNames ?? [],
+                                inMeetingPeople: speakerDirectory?.inMeetingPeople ?? [],
                                 profiles: speakerDirectory?.profiles ?? [],
                                 knownPeople: speakerDirectory?.knownPeople ?? [],
                                 activeClusterLabels: speakerDirectory?.activeClusterLabels ?? [],

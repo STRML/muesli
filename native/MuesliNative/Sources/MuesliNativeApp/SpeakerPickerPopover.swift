@@ -38,6 +38,7 @@ struct SpeakerPickerCandidate: Identifiable, Equatable, Sendable {
     let section: SpeakerPickerSection
     let profileID: Int64?
     let participantIdentifier: String?
+    let personID: String?
     let mergeClusterLabel: String?
     let isCreateAction: Bool
 
@@ -48,6 +49,7 @@ struct SpeakerPickerCandidate: Identifiable, Equatable, Sendable {
         section: SpeakerPickerSection,
         profileID: Int64? = nil,
         participantIdentifier: String? = nil,
+        personID: String? = nil,
         mergeClusterLabel: String? = nil,
         isCreateAction: Bool = false
     ) {
@@ -57,6 +59,7 @@ struct SpeakerPickerCandidate: Identifiable, Equatable, Sendable {
         self.section = section
         self.profileID = profileID
         self.participantIdentifier = participantIdentifier
+        self.personID = personID
         self.mergeClusterLabel = mergeClusterLabel
         self.isCreateAction = isCreateAction
     }
@@ -67,9 +70,31 @@ struct SpeakerPickerSelection: Equatable, Sendable {
     let name: String
     let profileID: Int64?
     let participantIdentifier: String?
+    let personID: String?
     let mergeClusterLabel: String?
     let scope: SpeakerPickerScope
     let isNewName: Bool
+    let section: SpeakerPickerSection?
+
+    init(
+        name: String,
+        profileID: Int64?,
+        participantIdentifier: String?,
+        personID: String? = nil,
+        mergeClusterLabel: String?,
+        scope: SpeakerPickerScope,
+        isNewName: Bool,
+        section: SpeakerPickerSection? = nil
+    ) {
+        self.name = name
+        self.profileID = profileID
+        self.participantIdentifier = participantIdentifier
+        self.personID = personID
+        self.mergeClusterLabel = mergeClusterLabel
+        self.scope = scope
+        self.isNewName = isNewName
+        self.section = section
+    }
 }
 
 /// Validates speaker display names against transcript-line format constraints
@@ -388,6 +413,7 @@ enum SpeakerPickerFilter {
         currentClusterLabel: String? = nil,
         currentAssignedName: String? = nil,
         inMeetingNames: [String] = [],
+        inMeetingPeople: [MeetingParticipantDraft] = [],
         profiles: [SpeakerProfileSummary] = [],
         knownPeople: [MeetingParticipantDraft] = [],
         activeClusterLabels: [String] = [],
@@ -420,14 +446,27 @@ enum SpeakerPickerFilter {
             profileByKey[key] = profile
         }
 
+        var inMeetingPersonByKey: [String: MeetingParticipantDraft] = [:]
+        for person in inMeetingPeople {
+            let key = normalizedKey(person.displayName)
+            guard !key.isEmpty, inMeetingPersonByKey[key] == nil else { continue }
+            inMeetingPersonByKey[key] = person
+        }
+
         var knownByKey: [String: MeetingParticipantDraft] = [:]
+        var knownByPersonID: [String: MeetingParticipantDraft] = [:]
         for person in knownPeople {
             let key = normalizedKey(person.displayName)
-            guard !key.isEmpty, knownByKey[key] == nil else { continue }
-            knownByKey[key] = person
+            if !key.isEmpty, knownByKey[key] == nil {
+                knownByKey[key] = person
+            }
+            if let pid = person.personID, knownByPersonID[pid] == nil {
+                knownByPersonID[pid] = person
+            }
         }
 
         var seenKeys = Set<String>()
+        var seenProfileIDs = Set<Int64>()
         var inMeetingCandidates: [SpeakerPickerCandidate] = []
         for rawName in inMeetingNames {
             let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -438,14 +477,31 @@ enum SpeakerPickerFilter {
                   !seenKeys.contains(key) else { continue }
             seenKeys.insert(key)
             let matchedProfile = profileByKey[key]
-            let matchedKnown = knownByKey[key]
+            // Prefer the meeting's own deterministic participant row over global name lookup.
+            let matchedPerson = inMeetingPersonByKey[key] ?? knownByKey[key]
+            let profileBelongsToPerson: Bool
+            if let matchedProfile {
+                if let profilePersonID = matchedProfile.personID,
+                   let attendeePersonID = matchedPerson?.personID {
+                    profileBelongsToPerson = (profilePersonID == attendeePersonID)
+                } else {
+                    profileBelongsToPerson = true
+                }
+            } else {
+                profileBelongsToPerson = false
+            }
+            let linkedProfile = profileBelongsToPerson ? matchedProfile : nil
+            if let linkedProfile {
+                seenProfileIDs.insert(linkedProfile.id)
+            }
             inMeetingCandidates.append(SpeakerPickerCandidate(
                 id: "meeting:\(key)",
                 displayName: trimmed,
-                subtitle: matchedKnown?.emailAddress ?? matchedProfile.map(profileSubtitle),
+                subtitle: matchedPerson?.emailAddress ?? linkedProfile.map(profileSubtitle),
                 section: .inMeeting,
-                profileID: matchedProfile?.id,
-                participantIdentifier: matchedKnown?.participantIdentifier
+                profileID: linkedProfile?.id,
+                participantIdentifier: matchedPerson?.participantIdentifier,
+                personID: matchedPerson?.personID ?? linkedProfile?.personID
             ))
         }
 
@@ -456,16 +512,23 @@ enum SpeakerPickerFilter {
             guard !key.isEmpty,
                   !SpeakerNameValidator.isReservedLabel(trimmed),
                   key != currentAssignedKey,
-                  !seenKeys.contains(key) else { continue }
+                  !seenProfileIDs.contains(profile.id) else { continue }
             seenKeys.insert(key)
-            let matchedKnown = knownByKey[key]
+            seenProfileIDs.insert(profile.id)
+            let resolvedParticipantID: String?
+            if let profilePersonID = profile.personID {
+                resolvedParticipantID = knownByPersonID[profilePersonID]?.participantIdentifier
+            } else {
+                resolvedParticipantID = knownByKey[key]?.participantIdentifier
+            }
             profileCandidates.append(SpeakerPickerCandidate(
                 id: "profile:\(profile.id)",
                 displayName: trimmed,
                 subtitle: profileSubtitle(profile),
                 section: .savedProfiles,
                 profileID: profile.id,
-                participantIdentifier: matchedKnown?.participantIdentifier
+                participantIdentifier: resolvedParticipantID,
+                personID: profile.personID
             ))
         }
 
@@ -484,7 +547,8 @@ enum SpeakerPickerFilter {
                 subtitle: person.emailAddress,
                 section: .knownPeople,
                 profileID: nil,
-                participantIdentifier: person.participantIdentifier
+                participantIdentifier: person.participantIdentifier,
+                personID: person.personID
             ))
         }
 
@@ -587,6 +651,7 @@ struct SpeakerPickerPopover: View {
     var currentAssignedName: String? = nil
     var sampleQuote: String? = nil
     var inMeetingNames: [String] = []
+    var inMeetingPeople: [MeetingParticipantDraft]
     var profiles: [SpeakerProfileSummary] = []
     var knownPeople: [MeetingParticipantDraft] = []
     var activeClusterLabels: [String] = []
@@ -613,6 +678,7 @@ struct SpeakerPickerPopover: View {
         currentAssignedName: String? = nil,
         sampleQuote: String? = nil,
         inMeetingNames: [String] = [],
+        inMeetingPeople: [MeetingParticipantDraft],
         profiles: [SpeakerProfileSummary] = [],
         knownPeople: [MeetingParticipantDraft] = [],
         activeClusterLabels: [String] = [],
@@ -629,6 +695,7 @@ struct SpeakerPickerPopover: View {
         self.currentAssignedName = currentAssignedName
         self.sampleQuote = sampleQuote
         self.inMeetingNames = inMeetingNames
+        self.inMeetingPeople = inMeetingPeople
         self.profiles = profiles
         self.knownPeople = knownPeople
         self.activeClusterLabels = activeClusterLabels
@@ -652,6 +719,7 @@ struct SpeakerPickerPopover: View {
             currentClusterLabel: currentClusterLabel,
             currentAssignedName: currentAssignedName,
             inMeetingNames: inMeetingNames,
+            inMeetingPeople: inMeetingPeople,
             profiles: profiles,
             knownPeople: mergedKnownPeople,
             activeClusterLabels: activeClusterLabels,
@@ -978,9 +1046,11 @@ struct SpeakerPickerPopover: View {
             name: candidate.displayName,
             profileID: candidate.profileID,
             participantIdentifier: candidate.participantIdentifier,
+            personID: candidate.personID,
             mergeClusterLabel: candidate.mergeClusterLabel,
             scope: showsScopeSwitcher ? scope : .allClusterTurns,
-            isNewName: candidate.isCreateAction
+            isNewName: candidate.isCreateAction,
+            section: candidate.section
         ))
     }
 }
