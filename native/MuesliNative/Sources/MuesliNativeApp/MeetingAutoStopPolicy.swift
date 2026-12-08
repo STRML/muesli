@@ -115,6 +115,7 @@ struct MeetingSignalLossPromptState: Equatable {
     private(set) var isDismissedForRecording = false
     private var lastOfferedAt: Date?
     private(set) var lastTranscriptActivityAt: Date?
+    private(set) var lastAnyTranscriptActivityAt: Date?
 
     private(set) var isPromptSuppressed = false
 
@@ -140,13 +141,16 @@ struct MeetingSignalLossPromptState: Equatable {
 
     mutating func noteTranscriptActivity(now: Date) {
         lastTranscriptActivityAt = now
+        lastAnyTranscriptActivityAt = now
     }
 
     /// Speech from the remote side is evidence that the call is still going. The user's own
-    /// voice is not: the mic keeps hearing them after the call ends.
+    /// voice is not: the mic keeps hearing them after the call ends. Scheduled-end deferral
+    /// tracks any speaker (`lastAnyTranscriptActivityAt`) so in-person meetings also defer.
     mutating func noteTranscriptActivity(from speaker: String, now: Date) {
+        lastAnyTranscriptActivityAt = now
         guard speaker != Self.ownVoiceSpeakerLabel else { return }
-        noteTranscriptActivity(now: now)
+        lastTranscriptActivityAt = now
     }
 
     static let ownVoiceSpeakerLabel = "You"
@@ -404,10 +408,31 @@ enum MeetingCallEndPolicy {
         return prompt.evaluateSignalLoss(now: now, transcriptQuietPeriod: transcriptQuietPeriod, response: response)
     }
 
-    /// The scheduled-end popup is for a call that may still be going. Once the tracker has lost the
-    /// call, the call-ended notice owns the moment.
-    static func showsScheduledEndPopup(tracker: MeetingAutoStopTracker) -> Bool {
-        !tracker.hasLostSource
+    enum ScheduledEndDecision: Equatable {
+        case show
+        case deferUntil(Date)
+        case suppress
+    }
+
+    /// How long all speech must be quiet past scheduled end before showing the reminder.
+    static let scheduledEndQuietPeriod: TimeInterval = MeetingSignalLossPromptState.transcriptQuietPeriod
+
+    /// Decides whether the scheduled-end popup should show now, defer until live speech
+    /// goes quiet, or stay suppressed (already shown, call lost, or paused).
+    static func scheduledEndDecision(
+        tracker: MeetingAutoStopTracker,
+        prompt: MeetingSignalLossPromptState,
+        hasPresented: Bool,
+        isPaused: Bool,
+        now: Date,
+        quietPeriod: TimeInterval = scheduledEndQuietPeriod
+    ) -> ScheduledEndDecision {
+        guard !hasPresented, !tracker.hasLostSource, !isPaused else { return .suppress }
+        if let last = prompt.lastAnyTranscriptActivityAt,
+           now.timeIntervalSince(last) < quietPeriod {
+            return .deferUntil(last.addingTimeInterval(quietPeriod))
+        }
+        return .show
     }
 }
 

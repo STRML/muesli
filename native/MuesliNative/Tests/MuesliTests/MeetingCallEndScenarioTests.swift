@@ -240,10 +240,12 @@ struct MeetingCallEndScenarioTests {
     @Test("E14 the scheduled-end popup shows while the call is live or not yet seen")
     func e14PopupWhileLive() throws {
         let zoom = calls[3]
+        let now = CallEndScenarioRunner.start
+        let prompt = MeetingSignalLossPromptState()
         var tracker = MeetingAutoStopTracker()
-        #expect(MeetingCallEndPolicy.showsScheduledEndPopup(tracker: tracker))
+        #expect(MeetingCallEndPolicy.scheduledEndDecision(tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false, now: now) == .show)
         tracker.arm(source: try source(zoom))
-        #expect(MeetingCallEndPolicy.showsScheduledEndPopup(tracker: tracker))
+        #expect(MeetingCallEndPolicy.scheduledEndDecision(tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false, now: now) == .show)
     }
 
     @Test("E15 the scheduled-end popup yields once the call is lost")
@@ -255,6 +257,7 @@ struct MeetingCallEndScenarioTests {
         #expect(timeline.lostAtSecond[59] == false)
         #expect(timeline.lostAtSecond[60] == true)
 
+        let prompt = MeetingSignalLossPromptState()
         var tracker = MeetingAutoStopTracker()
         tracker.arm(source: try source(zoom))
         tracker.markRecordingStarted(now: CallEndScenarioRunner.start)
@@ -264,8 +267,92 @@ struct MeetingCallEndScenarioTests {
             meetingTitle: nil, sourceBundleID: "us.zoom.xos"
         )
         _ = tracker.observe(candidate: candidate, now: CallEndScenarioRunner.start, gracePeriod: 20)
-        #expect(MeetingCallEndPolicy.showsScheduledEndPopup(tracker: tracker))
+        #expect(MeetingCallEndPolicy.scheduledEndDecision(tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false, now: CallEndScenarioRunner.start) == .show)
         _ = tracker.observe(candidate: nil, now: CallEndScenarioRunner.start.addingTimeInterval(1), gracePeriod: 20)
-        #expect(!MeetingCallEndPolicy.showsScheduledEndPopup(tracker: tracker))
+        #expect(MeetingCallEndPolicy.scheduledEndDecision(tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false, now: CallEndScenarioRunner.start.addingTimeInterval(1)) == .suppress)
+    }
+
+    @Test("E18 overrun with active remote speech defers scheduled-end popup until quiet, even with browser tab open")
+    func e18OverrunDefersUntilQuiet() throws {
+        let start = CallEndScenarioRunner.start
+        var tracker = MeetingAutoStopTracker()
+        tracker.arm(source: try source(calls[3]))
+        tracker.markRecordingStarted(now: start)
+        let candidate = MeetingCandidate(
+            id: "meeting-session:app:us.zoom.xos:1", platform: .zoom, appName: "zoom.us", url: nil,
+            evidence: [.audioInputProcess, .dedicatedApp], startedAt: start,
+            meetingTitle: nil, sourceBundleID: "us.zoom.xos"
+        )
+        _ = tracker.observe(candidate: candidate, now: start, gracePeriod: 20)
+
+        var prompt = MeetingSignalLossPromptState()
+        let speechAt = start.addingTimeInterval(50)
+        prompt.noteTranscriptActivity(from: "Speaker 1", now: speechAt)
+
+        // At endDate (60s), speech was 10s ago -> defer until 95s.
+        let atEnd = MeetingCallEndPolicy.scheduledEndDecision(
+            tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false,
+            now: start.addingTimeInterval(60)
+        )
+        #expect(atEnd == .deferUntil(speechAt.addingTimeInterval(MeetingCallEndPolicy.scheduledEndQuietPeriod)))
+
+        // At 95s (45s after last speech) with tab still open -> show once.
+        let afterQuiet = MeetingCallEndPolicy.scheduledEndDecision(
+            tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false,
+            now: speechAt.addingTimeInterval(MeetingCallEndPolicy.scheduledEndQuietPeriod)
+        )
+        #expect(afterQuiet == .show)
+
+        // Once presented -> suppress.
+        let afterPresented = MeetingCallEndPolicy.scheduledEndDecision(
+            tracker: tracker, prompt: prompt, hasPresented: true, isPaused: false,
+            now: speechAt.addingTimeInterval(120)
+        )
+        #expect(afterPresented == .suppress)
+    }
+
+    @Test("E19 in-person all-You calendar meeting defers while user speaks and fires after quiet")
+    func e19InPersonAllYouDefers() {
+        let start = CallEndScenarioRunner.start
+        let tracker = MeetingAutoStopTracker() // unarmed (.none / in-person)
+        var prompt = MeetingSignalLossPromptState()
+        let spokeAt = start.addingTimeInterval(55)
+        prompt.noteTranscriptActivity(from: "You", now: spokeAt)
+        // Remote-only activity stays nil, while any-speaker activity defers scheduled end.
+        #expect(!prompt.hasRecentTranscriptActivity(now: start.addingTimeInterval(60), quietPeriod: 45))
+        #expect(prompt.lastAnyTranscriptActivityAt == spokeAt)
+
+        let atEnd = MeetingCallEndPolicy.scheduledEndDecision(
+            tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false,
+            now: start.addingTimeInterval(60)
+        )
+        #expect(atEnd == .deferUntil(spokeAt.addingTimeInterval(45)))
+
+        let atQuiet = MeetingCallEndPolicy.scheduledEndDecision(
+            tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false,
+            now: spokeAt.addingTimeInterval(45)
+        )
+        #expect(atQuiet == .show)
+    }
+
+    @Test("E20 pause suppresses at scheduled end and resuming after endDate shows once quiet")
+    func e20PauseAndResumeAfterScheduledEnd() {
+        let start = CallEndScenarioRunner.start
+        let tracker = MeetingAutoStopTracker()
+        var prompt = MeetingSignalLossPromptState()
+        prompt.noteTranscriptActivity(from: "Speaker 1", now: start.addingTimeInterval(10))
+
+        let whilePaused = MeetingCallEndPolicy.scheduledEndDecision(
+            tracker: tracker, prompt: prompt, hasPresented: false, isPaused: true,
+            now: start.addingTimeInterval(60)
+        )
+        #expect(whilePaused == .suppress)
+
+        // Resumed at 90s (80s after last speech) -> shows immediately.
+        let afterResume = MeetingCallEndPolicy.scheduledEndDecision(
+            tracker: tracker, prompt: prompt, hasPresented: false, isPaused: false,
+            now: start.addingTimeInterval(90)
+        )
+        #expect(afterResume == .show)
     }
 }

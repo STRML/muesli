@@ -405,6 +405,21 @@ struct MeetingNotificationControllerTests {
         #expect(textWidth >= subtitleWidth)
     }
 
+    @Test("Scheduled-end subtitle fits within single-action card without clipping")
+    @MainActor
+    func scheduledEndSubtitleFitsSingleActionCard() {
+        let subtitle = "Still recording past scheduled end." as NSString
+        let subtitleWidth = subtitle.size(withAttributes: [.font: AppFonts.regular(11)]).width
+        let cardWidth = MeetingNotificationController.singleActionCardWidth(
+            requiredTextWidth: subtitleWidth,
+            textX: 14
+        )
+        let textWidth = MeetingNotificationController.singleActionTextWidth(cardWidth: cardWidth, textX: 14)
+
+        #expect(cardWidth <= 420)
+        #expect(textWidth >= subtitleWidth)
+    }
+
     @Test("Default join action arms the matching primary button")
     func defaultJoinActionArmsMatchingPrimaryButton() {
         #expect(MeetingJoinDefaultAction.joinAndRecord
