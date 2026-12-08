@@ -45,8 +45,18 @@ struct MeetingSpeakerColorScope: ViewModifier {
 
     private var liveNames: [String] {
         guard appState.liveMeetingTranscriptOwnerID == meetingID else { return [] }
-        let speakers = appState.liveMeetingSpeakerStore.entries.filter { !$0.isSelf }.map(\.displayName)
-        return speakers + appState.liveMeetingParticipants.map(Self.participantName)
+        return Self.liveSpeakerNames(
+            store: appState.liveMeetingSpeakerStore,
+            participants: appState.liveMeetingParticipants
+        )
+    }
+
+    static func liveSpeakerNames(
+        store: LiveMeetingSpeakerStore,
+        participants: [MeetingParticipant]
+    ) -> [String] {
+        let speakers = store.entries.filter { !$0.isSelf }.map(\.displayName)
+        return speakers + participants.map(participantName)
     }
 
     private func reload(on notification: Notification) {

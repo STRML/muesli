@@ -839,6 +839,7 @@ public final class MuesliController: NSObject {
     /// session-identity gate. Replaced on the next meeting start.
     private var micEpisodeTelemetryGate = RecentMeetingIdentityGate()
     var liveMeetingTranscriptGeneration: UUID?
+    private var liveMeetingSpeakerColorRoster = SpeakerColorRoster()
     private var lastRecordingTemplateSelection: (meetingID: Int64, template: MeetingTemplateSnapshot)?
     private var activeMeetingAudioWarning: ActiveMeetingAudioWarning?
     private var liveMeetingTitleCache: [Int64: String] = [:]
@@ -2580,7 +2581,8 @@ public final class MuesliController: NSObject {
         indicator.updateMeetingTranscript(
             transcript: appState.liveMeetingTranscript,
             partialYou: "",
-            partialOthers: ""
+            partialOthers: "",
+            speakerColorRoster: reconciledLiveSpeakerColorRoster()
         )
     }
 
@@ -2596,12 +2598,39 @@ public final class MuesliController: NSObject {
         appState.liveMeetingPartialOthers = ""
         appState.liveMeetingTranscriptOwnerID = nil
         liveMeetingTranscriptGeneration = nil
-        indicator.updateMeetingTranscript(transcript: "", partialYou: "", partialOthers: "")
+        liveMeetingSpeakerColorRoster = SpeakerColorRoster()
+        indicator.updateMeetingTranscript(
+            transcript: "",
+            partialYou: "",
+            partialOthers: "",
+            speakerColorRoster: liveMeetingSpeakerColorRoster
+        )
     }
 
     func isCurrentLiveMeetingTranscriptSession(ownerID: Int64, generation: UUID) -> Bool {
         appState.liveMeetingTranscriptOwnerID == ownerID
             && liveMeetingTranscriptGeneration == generation
+    }
+
+    func reconciledLiveSpeakerColorRoster() -> SpeakerColorRoster {
+        let names = MeetingSpeakerColorScope.liveSpeakerNames(
+            store: appState.liveMeetingSpeakerStore,
+            participants: appState.liveMeetingParticipants
+        )
+        let next = liveMeetingSpeakerColorRoster.reconciled(with: names)
+        if next != liveMeetingSpeakerColorRoster {
+            liveMeetingSpeakerColorRoster = next
+        }
+        return liveMeetingSpeakerColorRoster
+    }
+
+    func syncLiveMeetingSpeakerColorRoster() {
+        indicator.updateMeetingTranscript(
+            transcript: appState.liveMeetingTranscript,
+            partialYou: appState.liveMeetingPartialYou,
+            partialOthers: appState.liveMeetingPartialOthers,
+            speakerColorRoster: reconciledLiveSpeakerColorRoster()
+        )
     }
 
     func syncLiveMeetingSpeakerTranscript() {
@@ -2610,7 +2639,8 @@ public final class MuesliController: NSObject {
         indicator.updateMeetingTranscript(
             transcript: rendered,
             partialYou: appState.liveMeetingPartialYou,
-            partialOthers: appState.liveMeetingPartialOthers
+            partialOthers: appState.liveMeetingPartialOthers,
+            speakerColorRoster: reconciledLiveSpeakerColorRoster()
         )
     }
 
@@ -9872,12 +9902,14 @@ public final class MuesliController: NSObject {
                         self.indicator.updateMeetingTranscript(
                             transcript: self.appState.liveMeetingTranscript,
                             partialYou: self.appState.liveMeetingPartialYou,
-                            partialOthers: self.appState.liveMeetingPartialOthers
+                            partialOthers: self.appState.liveMeetingPartialOthers,
+                            speakerColorRoster: self.reconciledLiveSpeakerColorRoster()
                         )
                     }
                 }
                 appState.liveMeetingTranscriptOwnerID = meetingID
                 liveMeetingTranscriptGeneration = transcriptGeneration
+                liveMeetingSpeakerColorRoster = SpeakerColorRoster()
                 appState.liveMeetingSpeakerStore = LiveMeetingSpeakerStore(isInPerson: meetingSession.isInPersonMeeting)
                 appState.liveDiarizationStatus = meetingSession.currentLiveDiarizationStatus()
                 appState.liveSpeakerProfiles = []
@@ -9888,7 +9920,8 @@ public final class MuesliController: NSObject {
                 indicator.updateMeetingTranscript(
                     transcript: "",
                     partialYou: "",
-                    partialOthers: ""
+                    partialOthers: "",
+                    speakerColorRoster: liveMeetingSpeakerColorRoster
                 )
                 prepareLiveVoiceprintRecognition(
                     meetingID: meetingID,

@@ -584,4 +584,62 @@ struct SpeakerPickerTests {
         #expect(brian?.title == "Brian · Brian Appelman")
         #expect(brian?.primaryEvidence == "brian@v12investments.com")
     }
+
+    @Test("current-user calendar attendee is excluded and live speaker store skips self names")
+    func currentUserAttendeeAndSelfNamesExcluded() {
+        #expect(CalendarAttendee(
+            identifier: "mailto:sam@example.test",
+            displayName: "Samuel Reed",
+            emailAddress: "mailto:sam@example.test",
+            isCurrentUser: true
+        ) == nil)
+
+        let other = CalendarAttendee(
+            identifier: "mailto:alex@example.test",
+            displayName: "Alex Chen",
+            emailAddress: "mailto:alex@example.test",
+            isCurrentUser: false
+        )
+        #expect(other?.displayName == "Alex Chen")
+
+        var store = LiveMeetingSpeakerStore(isInPerson: false)
+        store.syncParticipants([
+            MeetingParticipant(meetingID: 1, participantIdentifier: "email:sam@example.test", displayName: "Samuel Reed", emailAddress: "sam@example.test", insertionOrder: 0),
+            MeetingParticipant(meetingID: 1, participantIdentifier: "email:alex@example.test", displayName: "Alex Chen", emailAddress: "alex@example.test", insertionOrder: 1),
+        ], selfNames: ["samuel reed", "samuelreed"])
+
+        let nonSelfNames = store.entries.filter { !$0.isSelf }.map(\.displayName)
+        #expect(nonSelfNames == ["Alex Chen"])
+    }
+
+    @Test("floating transcript panel model adopts and resets the meeting speaker color roster")
+    @MainActor
+    func floatingTranscriptPanelAdoptsMeetingSpeakerColorRoster() {
+        var store = LiveMeetingSpeakerStore()
+        let participants = Self.collidingMeeting.enumerated().map { index, name in
+            MeetingParticipant(
+                meetingID: 7,
+                participantIdentifier: "manual:\(index)",
+                displayName: name,
+                insertionOrder: index
+            )
+        }
+        store.syncParticipants(participants)
+        let names = MeetingSpeakerColorScope.liveSpeakerNames(store: store, participants: participants)
+        let roster = SpeakerColorRoster(names: names)
+
+        let model = FloatingMeetingTranscriptModel()
+        model.update(
+            transcript: "[00:00:01] Alex Lindqvist: hi\n[00:00:03] Dana Hosie: hello\n",
+            partialYou: "",
+            partialOthers: "",
+            speakerColorRoster: roster
+        )
+        #expect(model.speakerColorRoster == roster)
+        let colors = Self.collidingMeeting.map { model.speakerColorRoster.color(for: $0) }
+        #expect(Set(colors).count == Self.collidingMeeting.count)
+
+        model.reset()
+        #expect(model.speakerColorRoster == SpeakerColorRoster())
+    }
 }

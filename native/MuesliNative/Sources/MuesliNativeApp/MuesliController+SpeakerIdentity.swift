@@ -101,7 +101,8 @@ extension MuesliController {
                 return
             }
             self.appState.liveMeetingParticipants = participants
-            self.appState.liveMeetingSpeakerStore.syncParticipants(participants)
+            self.appState.liveMeetingSpeakerStore.syncParticipants(participants, selfNames: Self.callRosterSelfNames)
+            self.syncLiveMeetingSpeakerColorRoster()
         }
     }
 

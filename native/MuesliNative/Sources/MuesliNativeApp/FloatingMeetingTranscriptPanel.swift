@@ -62,16 +62,25 @@ enum FloatingMeetingTranscriptInteraction: Equatable {
 @Observable
 final class FloatingMeetingTranscriptModel {
     let presentation = LiveTranscriptPresentationModel()
+    var speakerColorRoster = SpeakerColorRoster()
     var isPaused = false
     var isPresented = false
     var didCopy = false
 
-    func update(transcript: String, partialYou: String, partialOthers: String) {
+    func update(
+        transcript: String,
+        partialYou: String,
+        partialOthers: String,
+        speakerColorRoster: SpeakerColorRoster? = nil
+    ) {
         presentation.update(
             transcript: transcript,
             partialYou: partialYou,
             partialOthers: partialOthers
         )
+        if let speakerColorRoster, speakerColorRoster != self.speakerColorRoster {
+            self.speakerColorRoster = speakerColorRoster
+        }
     }
 
     func copyToPasteboard() {
@@ -88,6 +97,7 @@ final class FloatingMeetingTranscriptModel {
 
     func reset() {
         presentation.reset()
+        speakerColorRoster = SpeakerColorRoster()
         isPaused = false
         isPresented = false
         didCopy = false
@@ -135,11 +145,17 @@ final class FloatingMeetingTranscriptPanelController {
         hostingView?.superview != nil && hostingView?.isHidden == false
     }
 
-    func update(transcript: String, partialYou: String, partialOthers: String) {
+    func update(
+        transcript: String,
+        partialYou: String,
+        partialOthers: String,
+        speakerColorRoster: SpeakerColorRoster? = nil
+    ) {
         model.update(
             transcript: transcript,
             partialYou: partialYou,
-            partialOthers: partialOthers
+            partialOthers: partialOthers,
+            speakerColorRoster: speakerColorRoster
         )
     }
 
@@ -340,6 +356,7 @@ private struct FloatingMeetingTranscriptPanelView: View {
                 bottomPadding: MuesliTheme.spacing8,
                 onOpen: onOpenNotes
             )
+            .environment(\.speakerColorRoster, model.speakerColorRoster)
         }
         .defaultScrollAnchor(.bottom)
     }

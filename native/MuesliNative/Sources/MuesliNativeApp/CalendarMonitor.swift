@@ -11,7 +11,8 @@ struct CalendarAttendee: Identifiable, Equatable, Sendable {
     let displayName: String
     let emailAddress: String?
 
-    init?(identifier: String?, displayName: String?, emailAddress: String?) {
+    init?(identifier: String?, displayName: String?, emailAddress: String?, isCurrentUser: Bool = false) {
+        guard !isCurrentUser else { return nil }
         let normalizedEmail = Self.normalizedEmail(emailAddress ?? identifier)
         let normalizedName = displayName.map { DictationStore.stripUnsupportedControlScalars($0, maxBytes: 256) } ?? ""
         let fallbackIdentifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -304,13 +305,15 @@ final class CalendarMonitor {
     private static func attendees(from event: EKEvent) -> [CalendarAttendee] {
         let participants = [event.organizer].compactMap { $0 } + (event.attendees ?? [])
         let attendees = participants.compactMap { participant -> CalendarAttendee? in
-            guard participant.participantType != .resource,
+            guard !participant.isCurrentUser,
+                  participant.participantType != .resource,
                   participant.participantType != .room,
                   participant.participantType != .group else { return nil }
             return CalendarAttendee(
                 identifier: participant.url.absoluteString,
                 displayName: participant.name,
-                emailAddress: participant.url.absoluteString
+                emailAddress: participant.url.absoluteString,
+                isCurrentUser: participant.isCurrentUser
             )
         }
         return CalendarAttendee.deduplicated(attendees)

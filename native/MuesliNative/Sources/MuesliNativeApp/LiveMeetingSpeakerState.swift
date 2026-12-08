@@ -513,12 +513,15 @@ struct LiveMeetingSpeakerStore: Equatable, Sendable {
 
     /// Merges calendar/call-roster participants into the live speaker roster without
     /// duplicating existing entries or overwriting custom speaker assignments.
-    mutating func syncParticipants(_ participants: [MeetingParticipant]) {
+    mutating func syncParticipants(_ participants: [MeetingParticipant], selfNames: Set<String> = []) {
         for participant in participants {
             let trimmed = participant.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             guard (try? DictationStore.validatedSpeakerName(trimmed)) != nil else { continue }
-            if !isInPerson && trimmed.caseInsensitiveCompare("You") == .orderedSame { continue }
+            if !isInPerson {
+                if trimmed.caseInsensitiveCompare("You") == .orderedSame { continue }
+                if !selfNames.isEmpty && selfNames.contains(CallRosterParser.normalized(trimmed)) { continue }
+            }
             _ = upsertNamedEntry(
                 displayName: trimmed,
                 profileID: nil,

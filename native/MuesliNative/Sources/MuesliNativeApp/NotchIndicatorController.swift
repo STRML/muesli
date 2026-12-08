@@ -244,8 +244,18 @@ final class NotchIndicatorController {
         meetingTranscript.isVisible ? instructionPanel?.frame : nil
     }
 
-    func updateMeetingTranscript(transcript: String, partialYou: String, partialOthers: String) {
-        meetingTranscript.update(transcript: transcript, partialYou: partialYou, partialOthers: partialOthers)
+    func updateMeetingTranscript(
+        transcript: String,
+        partialYou: String,
+        partialOthers: String,
+        speakerColorRoster: SpeakerColorRoster? = nil
+    ) {
+        meetingTranscript.update(
+            transcript: transcript,
+            partialYou: partialYou,
+            partialOthers: partialOthers,
+            speakerColorRoster: speakerColorRoster
+        )
     }
 
     func setMeetingTranscriptHovered(_ hovered: Bool) {

@@ -743,7 +743,12 @@ final class FloatingIndicatorController: NSObject {
         if !recording {
             isMeetingRecordingPaused = false
             hideMeetingTranscript(reset: true)
-            notchIndicator.updateMeetingTranscript(transcript: "", partialYou: "", partialOthers: "")
+            notchIndicator.updateMeetingTranscript(
+                transcript: "",
+                partialYou: "",
+                partialOthers: "",
+                speakerColorRoster: SpeakerColorRoster()
+            )
         }
         setState(dictationPresentation, config: config)
         if !recording { meetingPowerProvider = nil }
@@ -808,13 +813,20 @@ final class FloatingIndicatorController: NSObject {
     func updateMeetingTranscript(
         transcript: String,
         partialYou: String,
-        partialOthers: String
+        partialOthers: String,
+        speakerColorRoster: SpeakerColorRoster? = nil
     ) {
-        notchIndicator.updateMeetingTranscript(transcript: transcript, partialYou: partialYou, partialOthers: partialOthers)
+        notchIndicator.updateMeetingTranscript(
+            transcript: transcript,
+            partialYou: partialYou,
+            partialOthers: partialOthers,
+            speakerColorRoster: speakerColorRoster
+        )
         meetingTranscriptPanel.update(
             transcript: transcript,
             partialYou: partialYou,
-            partialOthers: partialOthers
+            partialOthers: partialOthers,
+            speakerColorRoster: speakerColorRoster
         )
     }
 
