@@ -980,6 +980,7 @@ public final class MuesliController: NSObject {
     private var presentedMeetingCandidate: MeetingCandidate?
     private var meetingEndTimer: Timer?
     private var activeMeetingCalendarEndDate: Date?
+    private var hasPresentedScheduledEndPopup = false
     private var latestMeetingActivityCandidate: MeetingCandidate?
     private var latestMeetingActivityCandidateObservedAt: Date?
     private var pendingCalendarAutoRecordCheck: String?
@@ -8435,6 +8436,7 @@ public final class MuesliController: NSObject {
         if activeMeetingSignalLossResponse == .transcriptInactivity {
             noteMeetingTranscriptActivity()
         }
+        rearmScheduledEndNotificationIfNeeded()
         visualMemory.setMeetingPaused(false)
         indicator.setMeetingRecordingPaused(false, config: config)
         statusBarController?.setStatus("Meeting: \(activeMeetingDisplayTitle())")
@@ -9450,7 +9452,7 @@ public final class MuesliController: NSObject {
                 indicator.setMeetingRecording(true, config: config)
                 statusBarController?.refresh()
                 syncAppState()
-                scheduleMeetingEndNotification(endDate: endDate, title: title)
+                scheduleMeetingEndNotification(endDate: endDate)
                 return
             } catch {
                 // Explicit Stop/Discard owns finalization once it retires this attempt.
@@ -9686,6 +9688,10 @@ public final class MuesliController: NSObject {
         Task { await visualMemory.discardSession(capture.session.screenRecordingSessionID) }
         capture.session.discard()
         disarmMeetingAutoStop()
+        meetingEndTimer?.invalidate()
+        meetingEndTimer = nil
+        activeMeetingCalendarEndDate = nil
+        hasPresentedScheduledEndPopup = false
         indicator.setMeetingRecording(false, config: config)
         // Terminal telemetry may arrive after capture has entered stopping.
         micEpisodeTelemetryGate.authorize(meetingID)
@@ -9945,6 +9951,8 @@ public final class MuesliController: NSObject {
         disarmMeetingAutoStop()
         meetingEndTimer?.invalidate()
         meetingEndTimer = nil
+        activeMeetingCalendarEndDate = nil
+        hasPresentedScheduledEndPopup = false
         meetingNotification.close()
         let liveMeetingID = meetingCapture?.id
         let analytics = liveMeetingID.flatMap { meetingAnalytics.removeValue(forKey: $0) }
@@ -15914,30 +15922,75 @@ public final class MuesliController: NSObject {
         )
     }
 
-    private func scheduleMeetingEndNotification(endDate: Date?, title: String) {
+    private func scheduleMeetingEndNotification(endDate: Date?) {
         meetingEndTimer?.invalidate()
         meetingEndTimer = nil
+        activeMeetingCalendarEndDate = endDate
+        hasPresentedScheduledEndPopup = false
 
         guard let endDate else { return }
 
+        let ownerID = activeMeetingID
+        let generation = liveMeetingTranscriptGeneration
         let delay = endDate.timeIntervalSinceNow
         guard delay > 0 else {
-            showMeetingEndNotification(title: title)
+            showMeetingEndNotification(ownerID: ownerID, generation: generation)
             return
         }
 
-        meetingEndTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+        armMeetingEndTimer(delay: delay, ownerID: ownerID, generation: generation)
+    }
+
+    private func rearmScheduledEndNotificationIfNeeded() {
+        guard let endDate = activeMeetingCalendarEndDate,
+              !hasPresentedScheduledEndPopup,
+              meetingEndTimer == nil,
+              isMeetingRecording(),
+              activeMeetingSession?.isPaused == false else { return }
+        let ownerID = activeMeetingID
+        let generation = liveMeetingTranscriptGeneration
+        let delay = endDate.timeIntervalSinceNow
+        if delay <= 0 {
+            showMeetingEndNotification(ownerID: ownerID, generation: generation)
+        } else {
+            armMeetingEndTimer(delay: delay, ownerID: ownerID, generation: generation)
+        }
+    }
+
+    private func armMeetingEndTimer(delay: TimeInterval, ownerID: Int64?, generation: UUID?) {
+        meetingEndTimer?.invalidate()
+        meetingEndTimer = Timer.scheduledTimer(withTimeInterval: max(1.0, delay), repeats: false) { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
-                self?.showMeetingEndNotification(title: title)
+                self?.showMeetingEndNotification(ownerID: ownerID, generation: generation)
             }
         }
     }
 
-    private func showMeetingEndNotification(title: String) {
-        guard isMeetingRecording() else { return }
-        meetingNotification.show(
+    private func showMeetingEndNotification(ownerID: Int64?, generation: UUID?) {
+        meetingEndTimer = nil
+        if let ownerID, let generation,
+           !isCurrentLiveMeetingTranscriptSession(ownerID: ownerID, generation: generation) {
+            return
+        }
+        let decision = MeetingScheduledEndPolicy.decision(
+            isRecording: isMeetingRecording(),
+            isPaused: activeMeetingSession?.isPaused == true,
+            alreadyShown: hasPresentedScheduledEndPopup,
+            lastTranscriptActivityAt: meetingSignalLossPromptState.lastTranscriptActivityAt,
+            now: Date()
+        )
+        switch decision {
+        case .skip:
+            return
+        case .deferBy(let remaining):
+            armMeetingEndTimer(delay: remaining, ownerID: ownerID, generation: generation)
+            return
+        case .showNow:
+            break
+        }
+        let shown = meetingNotification.show(
             title: "Scheduled time ended",
-            subtitle: "\(title) may still be ongoing. Stop when finished.",
+            subtitle: "Still recording past scheduled end.",
             actionLabel: "Stop Transcribing",
             dismissAfter: 45,
             onStartRecording: { [weak self] in
@@ -15945,6 +15998,9 @@ public final class MuesliController: NSObject {
             },
             onDismiss: nil
         )
+        if shown {
+            hasPresentedScheduledEndPopup = true
+        }
     }
 
     func serializedCustomWords() -> [[String: Any]] {

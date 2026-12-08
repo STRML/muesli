@@ -652,4 +652,47 @@ struct MeetingAutoStopPolicyTests {
         let shouldStop10 = tracker.observe(candidate: nil, now: now.addingTimeInterval(31), gracePeriod: 20)
         #expect(shouldStop10)
     }
+
+    @Test("scheduled-end popup defers while live transcription is active and shows once quiet")
+    func scheduledEndDefersWhileTranscribing() {
+        let quiet: TimeInterval = 45
+
+        // Recent transcript activity 10s ago -> defer for remaining 35s.
+        let deferred = MeetingScheduledEndPolicy.decision(
+            isRecording: true,
+            isPaused: false,
+            alreadyShown: false,
+            lastTranscriptActivityAt: now.addingTimeInterval(-10),
+            now: now,
+            quietPeriod: quiet
+        )
+        #expect(deferred == .deferBy(35))
+
+        // Quiet for >= 45s -> show now.
+        let ready = MeetingScheduledEndPolicy.decision(
+            isRecording: true,
+            isPaused: false,
+            alreadyShown: false,
+            lastTranscriptActivityAt: now.addingTimeInterval(-45),
+            now: now,
+            quietPeriod: quiet
+        )
+        #expect(ready == .showNow)
+
+        // No transcript activity yet -> show now.
+        let noActivity = MeetingScheduledEndPolicy.decision(
+            isRecording: true,
+            isPaused: false,
+            alreadyShown: false,
+            lastTranscriptActivityAt: nil,
+            now: now,
+            quietPeriod: quiet
+        )
+        #expect(noActivity == .showNow)
+
+        // Paused, stopped, or already shown -> skip.
+        #expect(MeetingScheduledEndPolicy.decision(isRecording: false, isPaused: false, alreadyShown: false, lastTranscriptActivityAt: nil, now: now) == .skip)
+        #expect(MeetingScheduledEndPolicy.decision(isRecording: true, isPaused: true, alreadyShown: false, lastTranscriptActivityAt: nil, now: now) == .skip)
+        #expect(MeetingScheduledEndPolicy.decision(isRecording: true, isPaused: false, alreadyShown: true, lastTranscriptActivityAt: nil, now: now) == .skip)
+    }
 }

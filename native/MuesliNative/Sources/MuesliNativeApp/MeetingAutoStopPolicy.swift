@@ -142,6 +142,32 @@ struct MeetingSignalLossPromptState: Equatable {
     }
 }
 
+enum MeetingScheduledEndDecision: Equatable {
+    case showNow
+    case deferBy(TimeInterval)
+    case skip
+}
+
+enum MeetingScheduledEndPolicy {
+    static func decision(
+        isRecording: Bool,
+        isPaused: Bool,
+        alreadyShown: Bool,
+        lastTranscriptActivityAt: Date?,
+        now: Date,
+        quietPeriod: TimeInterval = MeetingSignalLossPromptState.transcriptQuietPeriod
+    ) -> MeetingScheduledEndDecision {
+        guard isRecording, !isPaused, !alreadyShown else { return .skip }
+        if let lastTranscriptActivityAt {
+            let remaining = quietPeriod - now.timeIntervalSince(lastTranscriptActivityAt)
+            if remaining > 0 {
+                return .deferBy(remaining)
+            }
+        }
+        return .showNow
+    }
+}
+
 struct MeetingAutoStopSource: Equatable {
     let candidateID: String?
     let suppressionID: String?
