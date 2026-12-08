@@ -419,7 +419,7 @@ struct SettingsView: View {
     private var searchResults: [SettingsSearchEntry] {
         SettingsSearchIndex.search(
             trimmedSearchQuery,
-            includeCotypist: appState.settingsModelAvailability.cotypistAvailable
+            includeCotypist: appState.settingsModelAvailability.autoTypeAvailable
         )
     }
 

@@ -337,7 +337,7 @@ struct PhononRefinerTests {
     """
 
     @Test func lfm3ConfigurationDecodesTheCheckpointConfig() throws {
-        let config = try JSONDecoder().decode(LFM3Configuration.self, from: Data(Self.configJSON.utf8))
+        let config = try JSONDecoder().decode(MuesliNativeApp.LFM3Configuration.self, from: Data(Self.configJSON.utf8))
         #expect(config.hiddenLayers == 24 && config.layerTypes.count == 24)
         #expect(config.layerTypes.filter { $0 == .conv }.count == 13)
         #expect(config.layerTypes.filter { $0 == .fullAttention }.count == 6)
@@ -350,15 +350,15 @@ struct PhononRefinerTests {
     }
 
     @Test func lfm3ConfigurationDefaultsMatchTheReferenceAndRejectsBadLayouts() throws {
-        let minimal = try JSONDecoder().decode(LFM3Configuration.self, from: Data(#"{"model_type":"lfm3"}"#.utf8))
+        let minimal = try JSONDecoder().decode(MuesliNativeApp.LFM3Configuration.self, from: Data(#"{"model_type":"lfm3"}"#.utf8))
         // Reference default: attention every fourth layer from the third, sliding in between.
         #expect(minimal.layerTypes.prefix(8) == [.conv, .conv, .fullAttention, .conv, .slidingAttention, .conv, .fullAttention, .conv])
         #expect(minimal.headDim == 128 && minimal.slidingWindow == 256)
         #expect(throws: (any Error).self) {
-            try JSONDecoder().decode(LFM3Configuration.self, from: Data(#"{"num_hidden_layers":3,"layer_types":["conv","conv"]}"#.utf8))
+            try JSONDecoder().decode(MuesliNativeApp.LFM3Configuration.self, from: Data(#"{"num_hidden_layers":3,"layer_types":["conv","conv"]}"#.utf8))
         }
         #expect(throws: (any Error).self) {
-            try JSONDecoder().decode(LFM3Configuration.self, from: Data(#"{"layer_types":["conv"],"num_hidden_layers":1,"rope_parameters":{"full_attention":{"rope_theta":1,"rope_type":"yarn"}}}"#.utf8))
+            try JSONDecoder().decode(MuesliNativeApp.LFM3Configuration.self, from: Data(#"{"layer_types":["conv"],"num_hidden_layers":1,"rope_parameters":{"full_attention":{"rope_theta":1,"rope_type":"yarn"}}}"#.utf8))
         }
     }
 

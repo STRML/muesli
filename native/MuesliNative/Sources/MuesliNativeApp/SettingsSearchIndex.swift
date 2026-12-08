@@ -453,7 +453,7 @@ enum SettingsSearchIndex {
 
     static func entries(includeCotypist: Bool) -> [SettingsSearchEntry] {
         guard !includeCotypist else { return entries }
-        return entries.filter { $0.id != FeatureTourTarget.cotypistSettings.rawValue }
+        return entries.filter { $0.id != FeatureTourTarget.autoTypeSettings.rawValue }
     }
 
     static func search(_ query: String, includeCotypist: Bool = true) -> [SettingsSearchEntry] {

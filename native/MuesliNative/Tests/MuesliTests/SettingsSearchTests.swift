@@ -178,7 +178,7 @@ struct SettingsSearchTests {
 
     @Test("Cotypist entry is excluded when Cotypist is unavailable")
     func cotypistAvailabilityFiltersEntriesAndSearch() {
-        let cotypistID = FeatureTourTarget.cotypistSettings.rawValue
+        let cotypistID = FeatureTourTarget.autoTypeSettings.rawValue
 
         let withCotypist = SettingsSearchIndex.entries(includeCotypist: true)
         let withoutCotypist = SettingsSearchIndex.entries(includeCotypist: false)

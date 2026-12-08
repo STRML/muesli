@@ -15,7 +15,6 @@ struct CleanupModelRelease: Codable, Equatable, Sendable {
         case mlxQwen35 = "mlx-qwen3.5"
         case mlxLFM3 = "mlx-lfm3"
         case ggufLFM25 = "gguf-lfm2.5"
-        case mlxLFM3 = "mlx-lfm3"
 
         var modelFileExtension: String {
             switch self {
