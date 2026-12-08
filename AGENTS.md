@@ -99,6 +99,8 @@ scripts/muesli_spm_gc.sh --apply --include-unowned  # also remove caches with no
 
 Read the dry run before using `--include-unowned`. Unowned caches are hand-named or older than root markers, and some may belong to another clone of the repository. The GC never removes a cache that is in use.
 
+**Post-build cleanup & cache reuse rule:** Always run `scripts/muesli_spm_gc.sh --apply` after removing temporary worktrees or finishing local builds/tests so orphaned caches do not accumulate under `~/Library/Caches/muesli-spm/worktrees/`. Reuse the active worktree's existing scratch channel instead of creating ad-hoc channels or wiping warm live caches, and keep `xcodegen generate --use-cache` enabled so `xcodebuild` skips unnecessary project re-planning.
+
 ## Transcription models and the CLI
 
 When adding a transcription model to the app catalog, expose it through

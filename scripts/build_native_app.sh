@@ -105,6 +105,31 @@ fi
 
 mkdir -p "$DIST_DIR"
 
+# Xcode 27+ ships a `metal` stub in XcodeDefault.xctoolchain that SwiftPM invokes directly
+# (unlike xcodebuild/xcrun), failing unless EXTERNAL_TOOLCHAINS_DIR and TOOLCHAINS point at
+# the mounted MetalToolchain component. Keep this scoped to `swift build` so xcodebuild's
+# DerivedData build settings stay stable across incremental rebuilds.
+SWIFT_BUILD_ENV=()
+if [[ -z "${EXTERNAL_TOOLCHAINS_DIR:-}" ]]; then
+  METAL_INFO="$(xcodebuild -showComponent MetalToolchain 2>/dev/null || true)"
+  METAL_SEARCH_PATH="$(printf '%s\n' "$METAL_INFO" | sed -n 's/^Toolchain Search Path: //p' | head -n 1)"
+  METAL_ID="$(printf '%s\n' "$METAL_INFO" | sed -n 's/^Toolchain Identifier: //p' | head -n 1)"
+  if [[ -n "$METAL_SEARCH_PATH" && -d "$METAL_SEARCH_PATH" && -n "$METAL_ID" ]]; then
+    SWIFT_BUILD_ENV=(
+      "EXTERNAL_TOOLCHAINS_DIR=$METAL_SEARCH_PATH"
+      "TOOLCHAINS=${TOOLCHAINS:-$METAL_ID com.apple.dt.toolchain.XcodeDefault}"
+    )
+  fi
+fi
+
+run_swift_build() {
+  if [[ ${#SWIFT_BUILD_ENV[@]} -gt 0 ]]; then
+    env "${SWIFT_BUILD_ENV[@]}" swift build "$@"
+  else
+    swift build "$@"
+  fi
+}
+
 XCODE_APP_DIR=""
 if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   if ! command -v xcodegen >/dev/null 2>&1; then
@@ -130,7 +155,7 @@ if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   mkdir -p "$XCODE_DERIVED_DATA"
 
   echo "Generating Xcode project (xcodegen)..."
-  (cd "$XCODE_PROJECT_DIR" && xcodegen generate)
+  (cd "$XCODE_PROJECT_DIR" && xcodegen generate --use-cache --cache-path "$XCODE_DERIVED_DATA/.xcodegen-cache")
 
   echo "Building app target via xcodebuild ($XCODE_CONFIG)..."
   set +e
@@ -164,7 +189,7 @@ if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   fi
 else
   set +e
-  swift build "${SWIFT_BUILD_ARGS[@]}" --product "$APP_BINARY"
+  run_swift_build "${SWIFT_BUILD_ARGS[@]}" --product "$APP_BINARY"
   status=$?
   set -e
 
@@ -175,7 +200,7 @@ else
 fi
 
 set +e
-swift build "${SWIFT_BUILD_ARGS[@]}" --product "$CLI_BINARY"
+run_swift_build "${SWIFT_BUILD_ARGS[@]}" --product "$CLI_BINARY"
 status=$?
 set -e
 
@@ -184,7 +209,7 @@ if [[ $status -ne 0 ]]; then
   exit $status
 fi
 
-BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
+BIN_DIR="$(run_swift_build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
 CLI_BIN="$BIN_DIR/$CLI_BINARY"
 if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   APP_BIN="$XCODE_APP_DIR/Contents/MacOS/$XCODE_PRODUCT_NAME"
