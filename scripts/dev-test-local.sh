@@ -29,21 +29,13 @@ if pgrep -f "$APP/Contents/MacOS" >/dev/null 2>&1; then
   exit 1
 fi
 
-# Xcode 27+ ships a `metal` stub in XcodeDefault.xctoolchain that exits 0 for `xcrun -f metal`
-# but fails on invocation unless EXTERNAL_TOOLCHAINS_DIR and TOOLCHAINS include the mounted
-# downloadable MetalToolchain component.
-if [[ -z "${EXTERNAL_TOOLCHAINS_DIR:-}" ]] && ! xcrun metal --version >/dev/null 2>&1; then
-  METAL_INFO="$(xcodebuild -showComponent MetalToolchain 2>/dev/null || true)"
-  METAL_SEARCH_PATH="$(printf '%s\n' "$METAL_INFO" | sed -n 's/^Toolchain Search Path: //p' | head -n 1)"
-  METAL_ID="$(printf '%s\n' "$METAL_INFO" | sed -n 's/^Toolchain Identifier: //p' | head -n 1)"
-  if [[ -n "$METAL_SEARCH_PATH" && -d "$METAL_SEARCH_PATH" && -n "$METAL_ID" ]]; then
-    export EXTERNAL_TOOLCHAINS_DIR="$METAL_SEARCH_PATH"
-    export TOOLCHAINS="${TOOLCHAINS:-$METAL_ID com.apple.dt.toolchain.XcodeDefault}"
-    echo "Using mounted MetalToolchain: $METAL_ID ($METAL_SEARCH_PATH)"
-  fi
-fi
+# Reuse this worktree's SwiftPM `test` scratch path for the `muesli-cli` build so
+# running `swift test` and `dev-test-local.sh` in the same checkout doesn't compile
+# MLX/FluidAudio/WhisperKit twice (~11 GB + full-CPU rebuild).
+SHARED_SWIFTPM_SCRATCH="${MUESLI_SWIFTPM_SCRATCH_PATH:-$("$ROOT/scripts/muesli_spm_scratch_path.sh" test)}"
 
 MUESLI_DEV_BUNDLE_ID="${MUESLI_DEV_BUNDLE_ID:-com.samuelreed.muesli.dev}" \
+MUESLI_SWIFTPM_SCRATCH_PATH="$SHARED_SWIFTPM_SCRATCH" \
 MUESLI_TRUST_PACKAGE_PLUGINS=1 \
 MUESLI_SKIP_SIGN=1 \
 MUESLI_DEV_NO_LAUNCH=1 \
@@ -54,6 +46,9 @@ MUESLI_PROVISIONING_PROFILE="${MUESLI_PROVISIONING_PROFILE:-$HOME/.muesli-signin
 MUESLI_ICLOUD_CONTAINER_ID="${MUESLI_ICLOUD_CONTAINER_ID:-iCloud.com.samuelreed.muesli}" \
 MUESLI_ICLOUD_CONTAINER_ENVIRONMENT="${MUESLI_ICLOUD_CONTAINER_ENVIRONMENT:-Production}" \
   "$ROOT/scripts/dev-sign-cloud.sh" "$APP"
+
+# Automatically reap orphaned worktree caches under ~/Library/Caches/muesli-spm.
+"$ROOT/scripts/muesli_spm_gc.sh" --apply || true
 
 mkdir -p "$LOG_DIR"
 open --stdout "$LOG_DIR/stdout.log" --stderr "$LOG_DIR/stderr.log" "$APP"
