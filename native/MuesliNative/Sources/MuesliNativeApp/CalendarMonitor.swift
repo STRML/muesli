@@ -237,6 +237,17 @@ final class CalendarMonitor {
         return nearby
     }
 
+    /// Serializes read-only EventKit queries over a single long-lived `EKEventStore`.
+    ///
+    /// Creating a new `EKEventStore()` per poll opens a new `calaccessd` XPC connection each time
+    /// and eventually hits EventKit's per-client connection limit (`EKCADErrorDomain Code=1021`).
+    /// Calling `reset()` before each read clears EventKit's in-memory object cache so external
+    /// calendar edits stay fresh without leaking connections.
+    private static let queryStore = SharedEventKitQueryStore(
+        makeStore: { EKEventStore() },
+        resetStore: { $0.reset() }
+    )
+
     /// Returns upcoming timed events from the local macOS calendar (EventKit) for the selected calendar-day window.
     /// All-day events are excluded — they're not useful for meeting recording.
     /// Events from calendars listed in `disabledCalendarIDs` are filtered out.
@@ -246,36 +257,33 @@ final class CalendarMonitor {
         disabledCalendarIDs: Set<String> = [],
         now: Date = Date()
     ) -> [UnifiedCalendarEvent] {
-        // Create a fresh EKEventStore each time to avoid stale cache.
-        // EKEventStore instances cache calendar data and don't automatically
-        // reflect external changes (e.g., events moved in Google Calendar).
-        // Uses a local instance to avoid racing with currentEvent()/currentOrNearbyEvent().
-        let freshStore = EKEventStore()
         guard let windowEnd = UpcomingMeetingsWindow.endDate(from: now, dayCount: daysAhead, hourCount: hoursAhead) else { return [] }
-        let predicate = freshStore.predicateForEvents(withStart: now, end: windowEnd, calendars: nil)
-        let events = freshStore.events(matching: predicate)
-        let unified: [UnifiedCalendarEvent] = events.compactMap { event in
-            guard let startDate = event.startDate, let endDate = event.endDate else { return nil }
-            guard !event.isAllDay else { return nil }
-            let eventID = event.eventIdentifier ?? UUID().uuidString
-            return UnifiedCalendarEvent(
-                id: eventID,
-                title: event.title ?? "Meeting",
-                startDate: startDate,
-                endDate: endDate,
-                isAllDay: false,
-                source: .eventKit,
-                calendarID: event.calendar?.calendarIdentifier,
-                calendarOccurrence: Self.occurrenceReference(
-                    for: event,
-                    eventID: eventID,
-                    startDate: startDate
-                ),
-                meetingURL: Self.extractMeetingURL(from: event),
-                attendees: Self.attendees(from: event),
-                documents: CalendarInviteDocument.extract(text: event.notes, eventURL: event.url,
-                                                          meetingURL: Self.extractMeetingURL(from: event))
-            )
+        let unified: [UnifiedCalendarEvent] = queryStore.withFreshStore { store in
+            let predicate = store.predicateForEvents(withStart: now, end: windowEnd, calendars: nil)
+            let events = store.events(matching: predicate)
+            return events.compactMap { event in
+                guard let startDate = event.startDate, let endDate = event.endDate else { return nil }
+                guard !event.isAllDay else { return nil }
+                let eventID = event.eventIdentifier ?? UUID().uuidString
+                return UnifiedCalendarEvent(
+                    id: eventID,
+                    title: event.title ?? "Meeting",
+                    startDate: startDate,
+                    endDate: endDate,
+                    isAllDay: false,
+                    source: .eventKit,
+                    calendarID: event.calendar?.calendarIdentifier,
+                    calendarOccurrence: Self.occurrenceReference(
+                        for: event,
+                        eventID: eventID,
+                        startDate: startDate
+                    ),
+                    meetingURL: Self.extractMeetingURL(from: event),
+                    attendees: Self.attendees(from: event),
+                    documents: CalendarInviteDocument.extract(text: event.notes, eventURL: event.url,
+                                                              meetingURL: Self.extractMeetingURL(from: event))
+                )
+            }
         }
         return UnifiedCalendarEvent
             .filter(unified, disabledCalendarIDs: disabledCalendarIDs)
@@ -324,24 +332,25 @@ final class CalendarMonitor {
     static func attendees(for occurrence: CalendarOccurrenceReference) -> [CalendarAttendee] {
         guard occurrence.provider == .eventKit else { return [] }
 
-        let freshStore = EKEventStore()
-        if let event = freshStore.event(withIdentifier: occurrence.eventID) {
+        return queryStore.withFreshStore { store in
+            if let event = store.event(withIdentifier: occurrence.eventID) {
+                return Self.attendees(from: event)
+            }
+
+            let start = occurrence.originalStartTime.addingTimeInterval(-60)
+            let end = occurrence.originalStartTime.addingTimeInterval(60)
+            let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
+            guard let event = store.events(matching: predicate).first(where: {
+                Self.occurrenceReference(
+                    for: $0,
+                    eventID: $0.eventIdentifier ?? "",
+                    startDate: $0.startDate
+                ).identityKey == occurrence.identityKey
+            }) else {
+                return []
+            }
             return Self.attendees(from: event)
         }
-
-        let start = occurrence.originalStartTime.addingTimeInterval(-60)
-        let end = occurrence.originalStartTime.addingTimeInterval(60)
-        let predicate = freshStore.predicateForEvents(withStart: start, end: end, calendars: nil)
-        guard let event = freshStore.events(matching: predicate).first(where: {
-            Self.occurrenceReference(
-                for: $0,
-                eventID: $0.eventIdentifier ?? "",
-                startDate: $0.startDate
-            ).identityKey == occurrence.identityKey
-        }) else {
-            return []
-        }
-        return Self.attendees(from: event)
     }
 
     /// Enumerate every event calendar EventKit exposes — iCloud, On-My-Mac,
@@ -351,21 +360,22 @@ final class CalendarMonitor {
     /// Produces a value-only snapshot so EventKit objects never cross the
     /// background boundary used by Settings and calendar-monitor refreshes.
     static func availableCalendars() -> [AvailableCalendar] {
-        let freshStore = EKEventStore()
-        return freshStore.calendars(for: .event)
-            .map { cal in
-                AvailableCalendar(
-                    id: cal.calendarIdentifier,
-                    title: cal.title,
-                    sourceTitle: cal.source.title,
-                    colorHex: Self.hexString(from: cal.cgColor),
-                    typeLabel: Self.typeLabel(for: cal.type)
-                )
-            }
-            .sorted { lhs, rhs in
-                if lhs.sourceTitle != rhs.sourceTitle { return lhs.sourceTitle < rhs.sourceTitle }
-                return lhs.title < rhs.title
-            }
+        queryStore.withFreshStore { store in
+            store.calendars(for: .event)
+                .map { cal in
+                    AvailableCalendar(
+                        id: cal.calendarIdentifier,
+                        title: cal.title,
+                        sourceTitle: cal.source.title,
+                        colorHex: Self.hexString(from: cal.cgColor),
+                        typeLabel: Self.typeLabel(for: cal.type)
+                    )
+                }
+                .sorted { lhs, rhs in
+                    if lhs.sourceTitle != rhs.sourceTitle { return lhs.sourceTitle < rhs.sourceTitle }
+                    return lhs.title < rhs.title
+                }
+        }
     }
 
     private static func hexString(from cgColor: CGColor?) -> String? {
@@ -511,4 +521,35 @@ final class CalendarMonitor {
         return nil
     }
 
+}
+
+/// Serializes read-only EventKit queries over a single lazily-created store, calling `reset`
+/// before each read inside an autorelease pool so external calendar edits stay fresh without
+/// opening a new `calaccessd` connection per poll.
+final class SharedEventKitQueryStore<Store>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let makeStore: () -> Store
+    private let resetStore: (Store) -> Void
+    private var cachedStore: Store?
+
+    init(makeStore: @escaping () -> Store, resetStore: @escaping (Store) -> Void) {
+        self.makeStore = makeStore
+        self.resetStore = resetStore
+    }
+
+    func withFreshStore<T>(_ body: (Store) -> T) -> T {
+        lock.withLock {
+            let store: Store
+            if let existing = cachedStore {
+                store = existing
+            } else {
+                store = makeStore()
+                cachedStore = store
+            }
+            resetStore(store)
+            return autoreleasepool {
+                body(store)
+            }
+        }
+    }
 }

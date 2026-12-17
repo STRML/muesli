@@ -105,4 +105,70 @@ struct CalendarMonitorLifecycleTests {
         #expect(h.changes == 1)
         h.monitor.stop()
     }
+
+    @Test("shared EventKit query store creates one store lazily, resets before each read, and serializes concurrent readers")
+    func sharedQueryStoreReusesOneStoreResetsAndSerializes() async {
+        final class FakeStore: @unchecked Sendable {
+            private let lock = NSLock()
+            var resetCount = 0
+            var readCount = 0
+            var activeReaders = 0
+            var maxConcurrentReaders = 0
+
+            func markReset() {
+                lock.withLock { resetCount += 1 }
+            }
+
+            func performRead() -> Int {
+                let order: Int = lock.withLock {
+                    activeReaders += 1
+                    if activeReaders > maxConcurrentReaders {
+                        maxConcurrentReaders = activeReaders
+                    }
+                    readCount += 1
+                    return readCount
+                }
+                Thread.sleep(forTimeInterval: 0.005)
+                lock.withLock { activeReaders -= 1 }
+                return order
+            }
+        }
+
+        let createLock = NSLock()
+        var createCount = 0
+        let shared = SharedEventKitQueryStore<FakeStore>(
+            makeStore: {
+                createLock.withLock { createCount += 1 }
+                return FakeStore()
+            },
+            resetStore: { $0.markReset() }
+        )
+
+        // Lazy: no store created until the first query.
+        #expect(createLock.withLock { createCount } == 0)
+
+        let results = await withTaskGroup(of: Int.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    shared.withFreshStore { store in
+                        store.performRead()
+                    }
+                }
+            }
+            var collected: [Int] = []
+            for await value in group {
+                collected.append(value)
+            }
+            return collected.sorted()
+        }
+
+        let snapshot = shared.withFreshStore { store in
+            (store.resetCount, store.readCount, store.maxConcurrentReaders)
+        }
+        #expect(createLock.withLock { createCount } == 1)
+        #expect(results == Array(1...12))
+        #expect(snapshot.0 == 13)
+        #expect(snapshot.1 == 12)
+        #expect(snapshot.2 == 1)
+    }
 }
