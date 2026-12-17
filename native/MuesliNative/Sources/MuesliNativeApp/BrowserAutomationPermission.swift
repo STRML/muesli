@@ -25,21 +25,48 @@ enum BrowserAutomationPermission {
     }
 
     static func state(bundleID: String) -> State {
-        state(forStatus: determine(bundleID: bundleID, askUserIfNeeded: false))
+        state(bundleID: bundleID, pendingRequests: pending, determine: determine)
+    }
+
+    static func state(
+        bundleID: String,
+        pendingRequests: PendingRequests,
+        determine: (String, Bool) -> OSStatus
+    ) -> State {
+        // While a consent prompt is already open for this browser, `AEDeterminePermissionToAutomateTarget`
+        // with `askUserIfNeeded: false` can block behind it in `appleeventsd`/`tccd`.
+        if pendingRequests.contains(bundleID) {
+            return .undetermined
+        }
+        return state(forStatus: determine(bundleID, false))
     }
 
     /// Shows the macOS consent dialog for `bundleID` unless one is already open for it.
     /// Returns immediately; the dialog waits for the user on a background queue.
     static func requestOnce(bundleID: String) {
-        guard pending.begin(bundleID) else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let status = determine(bundleID: bundleID, askUserIfNeeded: true)
-            pending.finish(bundleID)
+        requestOnce(bundleID: bundleID, pendingRequests: pending, queue: promptQueue, determine: determine)
+    }
+
+    static func requestOnce(
+        bundleID: String,
+        pendingRequests: PendingRequests,
+        queue: DispatchQueue,
+        determine: @escaping @Sendable (String, Bool) -> OSStatus
+    ) {
+        guard pendingRequests.begin(bundleID) else { return }
+        queue.async {
+            let status = determine(bundleID, true)
+            pendingRequests.finish(bundleID)
             fputs("[meeting-monitor] browser_automation_prompt app=\(bundleID) status=\(status)\n", stderr)
         }
     }
 
     private static let pending = PendingRequests()
+    private static let promptQueue = DispatchQueue(
+        label: "com.muesli.browser-automation-prompt",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     private static func determine(bundleID: String, askUserIfNeeded: Bool) -> OSStatus {
         let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
@@ -48,9 +75,15 @@ enum BrowserAutomationPermission {
         )
     }
 
-    private final class PendingRequests: @unchecked Sendable {
+    final class PendingRequests: @unchecked Sendable {
         private let lock = NSLock()
         private var bundleIDs: Set<String> = []
+
+        func contains(_ bundleID: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return bundleIDs.contains(bundleID)
+        }
 
         func begin(_ bundleID: String) -> Bool {
             lock.lock()

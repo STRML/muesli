@@ -397,31 +397,32 @@ final class BrowserMeetingActivityCollector {
 
     private static func activeTabURLViaScriptingBridge(
         for app: RunningAppSnapshot,
-        deadline: TimeInterval
+        deadline: TimeInterval,
+        runner: BrowserScriptingBridgeProbeRunner = .shared
     ) async -> BrowserActiveTabProbeResult {
-        await withCheckedContinuation { continuation in
-            let completion = BrowserActiveTabProbeCompletion(continuation)
-            DispatchQueue.global(qos: .utility).async {
-                completion.resume(Self.activeTabURLViaScriptingBridgeSync(for: app))
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + deadline) {
-                completion.resume(.timedOut)
-            }
+        await runner.run(
+            bundleID: app.bundleID,
+            deadline: deadline,
+            timedOutValue: .timedOut
+        ) {
+            Self.activeTabURLViaScriptingBridgeSync(for: app)
         }
     }
 
     /// Every tab URL in every window. The browser's "front window" is not always the one the user
     /// is looking at, and a call can sit in a background tab.
     /// `nil` means the deadline passed before the browser answered.
-    private static func allTabURLsViaScriptingBridge(for app: RunningAppSnapshot, deadline: TimeInterval) async -> [String]? {
-        await withCheckedContinuation { continuation in
-            let completion = BrowserTabListCompletion(continuation)
-            DispatchQueue.global(qos: .utility).async {
-                completion.resume(Self.allTabURLsViaScriptingBridgeSync(for: app))
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + deadline) {
-                completion.resume(nil)
-            }
+    private static func allTabURLsViaScriptingBridge(
+        for app: RunningAppSnapshot,
+        deadline: TimeInterval,
+        runner: BrowserScriptingBridgeProbeRunner = .shared
+    ) async -> [String]? {
+        await runner.run(
+            bundleID: app.bundleID,
+            deadline: deadline,
+            timedOutValue: nil
+        ) {
+            Self.allTabURLsViaScriptingBridgeSync(for: app)
         }
     }
 
@@ -652,38 +653,90 @@ private final class BrowserScriptingBridgeErrorDelegate: NSObject, SBApplication
     }
 }
 
-private final class BrowserTabListCompletion: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<[String]?, Never>?
+/// Runs blocking ScriptingBridge / Automation probes with a per-bundleID single-flight gate.
+///
+/// `AEDeterminePermissionToAutomateTarget` and ScriptingBridge Apple Events are synchronous IPCs
+/// that can block indefinitely when a browser or `appleeventsd` stalls. Without a single-flight
+/// gate, each timed-out poll leaks another GCD worker thread until libdispatch hits its process
+/// thread soft limit and starves unrelated work across the app.
+final class BrowserScriptingBridgeProbeRunner: @unchecked Sendable {
+    static let shared = BrowserScriptingBridgeProbeRunner()
 
-    init(_ continuation: CheckedContinuation<[String]?, Never>) {
-        self.continuation = continuation
+    private let lock = NSLock()
+    private var inFlightBundleIDs: Set<String> = []
+    private var loggedWedgedBundleIDs: Set<String> = []
+    private var queuesByBundleID: [String: DispatchQueue] = [:]
+    private let timerQueue = DispatchQueue(label: "com.muesli.browser-probe.timer", qos: .utility)
+
+    func run<T: Sendable>(
+        bundleID: String,
+        deadline: TimeInterval,
+        timedOutValue: T,
+        operation: @escaping @Sendable () -> T
+    ) async -> T {
+        let (workerQueue, shouldLogWedged): (DispatchQueue?, Bool) = lock.withLock {
+            if inFlightBundleIDs.contains(bundleID) {
+                let firstNotice = loggedWedgedBundleIDs.insert(bundleID).inserted
+                return (nil, firstNotice)
+            }
+            inFlightBundleIDs.insert(bundleID)
+            let queue = queuesByBundleID[bundleID] ?? {
+                let created = DispatchQueue(
+                    label: "com.muesli.browser-probe.\(bundleID)",
+                    qos: .utility
+                )
+                queuesByBundleID[bundleID] = created
+                return created
+            }()
+            return (queue, false)
+        }
+
+        guard let workerQueue else {
+            if shouldLogWedged {
+                fputs("[meeting-monitor] browser_probe_wedged app=\(bundleID) action=skip_while_inflight\n", stderr)
+            }
+            return timedOutValue
+        }
+
+        return await withCheckedContinuation { continuation in
+            let completion = BrowserProbeCompletion(continuation)
+            let timeoutItem = DispatchWorkItem {
+                completion.resume(timedOutValue)
+            }
+            timerQueue.asyncAfter(deadline: .now() + deadline, execute: timeoutItem)
+            workerQueue.async { [self] in
+                defer {
+                    timeoutItem.cancel()
+                    self.lock.withLock {
+                        self.inFlightBundleIDs.remove(bundleID)
+                        self.loggedWedgedBundleIDs.remove(bundleID)
+                    }
+                }
+                let result = operation()
+                completion.resume(result)
+            }
+        }
     }
 
-    func resume(_ value: [String]?) {
-        lock.lock()
-        let continuation = continuation
-        self.continuation = nil
-        lock.unlock()
-
-        continuation?.resume(returning: value)
+    func isInFlight(bundleID: String) -> Bool {
+        lock.withLock { inFlightBundleIDs.contains(bundleID) }
     }
 }
 
-private final class BrowserActiveTabProbeCompletion: @unchecked Sendable {
+private final class BrowserProbeCompletion<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<BrowserActiveTabProbeResult, Never>?
+    private var continuation: CheckedContinuation<Value, Never>?
 
-    init(_ continuation: CheckedContinuation<BrowserActiveTabProbeResult, Never>) {
+    init(_ continuation: CheckedContinuation<Value, Never>) {
         self.continuation = continuation
     }
 
-    func resume(_ value: BrowserActiveTabProbeResult) {
-        lock.lock()
-        let continuation = continuation
-        self.continuation = nil
-        lock.unlock()
-
+    func resume(_ value: Value) {
+        let continuation = lock.withLock {
+            let current = self.continuation
+            self.continuation = nil
+            return current
+        }
         continuation?.resume(returning: value)
     }
 }

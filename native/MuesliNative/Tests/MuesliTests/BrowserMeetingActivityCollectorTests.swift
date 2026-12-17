@@ -824,4 +824,106 @@ struct BrowserMeetingActivityCollectorTests {
         #expect(afterCallEnded.isEmpty)
         #expect(cachedAfterCallEnded.isEmpty)
     }
+
+    @Test("wedged browser probe pins at most one worker thread, does not block other browsers, and recovers when unblocked")
+    func wedgedBrowserProbeDoesNotLeakThreadsAndRecovers() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() -> Int {
+                lock.withLock {
+                    value += 1
+                    return value
+                }
+            }
+            var current: Int { lock.withLock { value } }
+        }
+
+        let runner = BrowserScriptingBridgeProbeRunner()
+        let arcEntered = DispatchSemaphore(value: 0)
+        let releaseArc = DispatchSemaphore(value: 0)
+        let arcFinished = DispatchSemaphore(value: 0)
+        let arcInvocations = Counter()
+
+        // First Arc probe blocks indefinitely past the 50ms deadline.
+        let firstArc = await runner.run(
+            bundleID: "company.thebrowser.Browser",
+            deadline: 0.05,
+            timedOutValue: BrowserActiveTabProbeResult.timedOut
+        ) {
+            _ = arcInvocations.increment()
+            arcEntered.signal()
+            releaseArc.wait()
+            arcFinished.signal()
+            return .url("https://meet.google.com/aaa-bbbb-ccc")
+        }
+        #expect(firstArc.logLabel == "timedOut")
+        #expect(arcEntered.wait(timeout: .now() + 2) == .success)
+        #expect(runner.isInFlight(bundleID: "company.thebrowser.Browser"))
+
+        // Repeated polls (both active-tab and background-tab) must short-circuit immediately
+        // without spawning additional threads or invoking the blocked operation again.
+        let burstStart = Date()
+        for _ in 0..<25 {
+            let skippedActive = await runner.run(
+                bundleID: "company.thebrowser.Browser",
+                deadline: 1.0,
+                timedOutValue: BrowserActiveTabProbeResult.timedOut
+            ) {
+                _ = arcInvocations.increment()
+                return .noURL
+            }
+            #expect(skippedActive.logLabel == "timedOut")
+
+            let skippedAllTabs = await runner.run(
+                bundleID: "company.thebrowser.Browser",
+                deadline: 1.0,
+                timedOutValue: [String]?.none
+            ) {
+                _ = arcInvocations.increment()
+                return ["https://meet.google.com/aaa-bbbb-ccc"]
+            }
+            #expect(skippedAllTabs == nil)
+        }
+        #expect(Date().timeIntervalSince(burstStart) < 0.5)
+        #expect(arcInvocations.current == 1)
+
+        // Meanwhile, another browser on a different bundleID probes normally without blocking.
+        let chromeResult = await runner.run(
+            bundleID: "com.google.Chrome",
+            deadline: 1.0,
+            timedOutValue: BrowserActiveTabProbeResult.timedOut
+        ) {
+            .url("https://meet.google.com/qfm-jwnh-ret")
+        }
+        if case .url(let url) = chromeResult {
+            #expect(url == "https://meet.google.com/qfm-jwnh-ret")
+        } else {
+            Issue.record("Expected Chrome probe to succeed while Arc is wedged, got \(chromeResult.logLabel)")
+        }
+
+        // Unblock the original wedged Arc call and wait for its defer to clear the gate.
+        releaseArc.signal()
+        #expect(arcFinished.wait(timeout: .now() + 2) == .success)
+        for _ in 0..<100 where runner.isInFlight(bundleID: "company.thebrowser.Browser") {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!runner.isInFlight(bundleID: "company.thebrowser.Browser"))
+
+        // Recovery: the next Arc probe runs and returns fresh data.
+        let recovered = await runner.run(
+            bundleID: "company.thebrowser.Browser",
+            deadline: 1.0,
+            timedOutValue: BrowserActiveTabProbeResult.timedOut
+        ) {
+            _ = arcInvocations.increment()
+            return .url("https://meet.google.com/xyz-uvwx-rst")
+        }
+        if case .url(let url) = recovered {
+            #expect(url == "https://meet.google.com/xyz-uvwx-rst")
+        } else {
+            Issue.record("Expected Arc probe to recover after unblock, got \(recovered.logLabel)")
+        }
+        #expect(arcInvocations.current == 2)
+    }
 }
