@@ -6,11 +6,20 @@ import Testing
 struct BrowserMeetingActivityCollectorTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @Test("ScriptingBridge browser allowlist stays aligned with meeting browser resolver")
+    @Test("browser probing allowlists partition the meeting browser resolver cleanly")
     func scriptingBridgeBrowserAllowlistStaysAlignedWithMeetingBrowserResolver() {
-        #expect(
-            BrowserMeetingActivityCollector.scriptingBridgeActiveTabBrowserBundleIDs
-                == Set(MeetingCandidateResolver.browserApps.keys)
+        let scriptingBridge = BrowserMeetingActivityCollector.scriptingBridgeActiveTabBrowserBundleIDs
+        let accessibilityOnly = BrowserMeetingActivityCollector.accessibilityOnlyBrowserBundleIDs
+        #expect(scriptingBridge.isDisjoint(with: accessibilityOnly))
+        #expect(scriptingBridge.union(accessibilityOnly) == Set(MeetingCandidateResolver.browserApps.keys))
+    }
+
+    private func zen(isActive: Bool) -> RunningAppSnapshot {
+        RunningAppSnapshot(
+            bundleID: "app.zen-browser.zen",
+            appName: "Zen",
+            processIdentifier: 53945,
+            isActive: isActive
         )
     }
 
@@ -715,5 +724,104 @@ struct BrowserMeetingActivityCollectorTests {
         #expect(initial.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
         #expect(releasedSensors.isEmpty)
         #expect(cachedAfterRelease.isEmpty)
+    }
+
+    @Test("classifyDocumentURLs finds meeting URLs across split-view AXWebAreas")
+    func classifyDocumentURLsFindsMeetingAcrossMultipleWebAreas() {
+        let splitView = BrowserMeetingActivityCollector.classifyDocumentURLs(
+            ["https://docs.google.com/document/d/123", "https://meet.google.com/qfm-jwnh-ret"],
+            isFocused: true
+        )
+        switch splitView {
+        case .meeting(let normalized, let isFocused):
+            #expect(normalized.id == "googleMeet:meet.google.com/qfm-jwnh-ret")
+            #expect(isFocused == true)
+        default:
+            Issue.record("Expected meeting URL from split-view web areas")
+        }
+
+        let ordinary = BrowserMeetingActivityCollector.classifyDocumentURLs(
+            ["https://example.com"],
+            isFocused: false
+        )
+        switch ordinary {
+        case .nonMeetingDocument(let isFocused):
+            #expect(isFocused == false)
+        default:
+            Issue.record("Expected nonMeetingDocument for ordinary URL")
+        }
+
+        let empty = BrowserMeetingActivityCollector.classifyDocumentURLs(["   "], isFocused: true)
+        switch empty {
+        case .noDocumentURL:
+            break
+        default:
+            Issue.record("Expected noDocumentURL for blank URLs")
+        }
+    }
+
+    @Test("accessibility-only browser (Zen) skips ScriptingBridge, keeps cached room while sensors are active, and clears on release")
+    func zenPreservesCachedRoomWhileSensorsActiveAndClearsOnRelease() async {
+        let meet = MeetingURLNormalizer.normalize("https://meet.google.com/qfm-jwnh-ret")!
+        var probe: BrowserDocumentURLProbeResult = .meeting(meet, isFocused: true)
+        var attemptedActiveTabFallback = false
+        let collector = BrowserMeetingActivityCollector(
+            documentURLProbeProvider: { _ in probe }
+        )
+
+        let initial = await collector.collect(
+            runningApps: [zen(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["app.zen-browser.zen"],
+            shouldAttemptActiveTabFallback: { _ in
+                attemptedActiveTabFallback = true
+                return true
+            }
+        )
+
+        // User switches to another tab in Zen while still on the call (mic/camera held).
+        probe = .nonMeetingDocument(isFocused: true)
+        let switchedTabDuringCall = await collector.collect(
+            runningApps: [zen(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(3),
+            scanAllTabsBundleIDs: ["app.zen-browser.zen"],
+            shouldAttemptActiveTabFallback: { _ in
+                attemptedActiveTabFallback = true
+                return true
+            }
+        )
+
+        // Call ends: Zen releases mic/camera, and even an unfocused window's non-meeting page clears the cache.
+        probe = .nonMeetingDocument(isFocused: false)
+        let afterCallEnded = await collector.collect(
+            runningApps: [zen(isActive: false)],
+            refresh: true,
+            now: now.addingTimeInterval(6),
+            scanAllTabsBundleIDs: [],
+            shouldAttemptActiveTabFallback: { _ in
+                attemptedActiveTabFallback = true
+                return true
+            }
+        )
+        let cachedAfterCallEnded = await collector.collect(
+            runningApps: [zen(isActive: false)],
+            refresh: false,
+            now: now.addingTimeInterval(7),
+            scanAllTabsBundleIDs: [],
+            shouldAttemptActiveTabFallback: { _ in
+                attemptedActiveTabFallback = true
+                return true
+            }
+        )
+
+        #expect(attemptedActiveTabFallback == false)
+        #expect(initial.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(initial.first?.isFocused == true)
+        #expect(switchedTabDuringCall.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(switchedTabDuringCall.first?.isFocused == false)
+        #expect(afterCallEnded.isEmpty)
+        #expect(cachedAfterCallEnded.isEmpty)
     }
 }
