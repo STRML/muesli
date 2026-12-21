@@ -351,6 +351,29 @@ struct BackendOptionTests {
         #expect(reason?.contains("macOS 26") == true)
     }
 
+    @Test("Qwen3 ASR is offered through macOS 26 and hidden from macOS 27, where it fails to load")
+    func qwen3AsrHiddenFromMacOS27() {
+        let macOS27 = OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 1)
+        let notDownloaded: (BackendOption) -> Bool = { _ in false }
+        #expect(BackendOption.offeredExperimental(currentOSVersion: Self.macOS26, isDownloaded: notDownloaded).contains(.qwen3Asr))
+        #expect(BackendOption.offeredExperimental(currentOSVersion: macOS27, isDownloaded: notDownloaded)
+            == BackendOption.experimental.filter { $0 != .qwen3Asr })
+        // A downloaded copy stays listed so its card can show the reason and offer Delete.
+        #expect(BackendOption.offeredExperimental(currentOSVersion: macOS27, isDownloaded: { $0 == .qwen3Asr })
+            .contains(.qwen3Asr))
+
+        #expect(BackendOption.qwen3Asr.isCompatible(currentOSVersion: Self.macOS26))
+        #expect(!BackendOption.qwen3Asr.isCompatible(currentOSVersion: macOS27))
+        let reason = BackendOption.qwen3Asr.incompatibilityReason(currentOSVersion: macOS27)
+        #expect(reason?.contains("does not load on macOS 27") == true)
+    }
+
+    @Test("experimental models that need a newer macOS stay listed with their reason")
+    func experimentalListKeepsMinimumOSGatedModels() {
+        #expect(BackendOption.offeredExperimental(currentOSVersion: Self.macOS14, isDownloaded: { _ in false })
+            == BackendOption.experimental)
+    }
+
     @Test(
         "baseline backends are compatible on supported macOS 14 versions",
         arguments: [
@@ -559,11 +582,24 @@ struct BackendOptionTests {
         #expect(BackendOption.parakeetEnglish.isCompatible(currentOSVersion: Self.macOS14))
     }
 
+    @Test("Ultra is selectable for dictation and meetings on macOS 14 without changing defaults")
+    func parakeetUltraCatalog() {
+        let ultra = BackendOption.parakeetUltra
+        #expect(BackendOption.parakeetFamily.contains(ultra))
+        #expect(BackendOption.resolve(backend: ultra.backend, model: ultra.model) == ultra)
+        #expect(ultra.supportsMeetingTranscription)
+        #expect(!ultra.isStreamingDictationBackend)
+        #expect(!ultra.recommended)
+        #expect(ultra.isCompatible(currentOSVersion: Self.macOS14))
+        #expect(BackendOption.onboardingDefault == .parakeetUnified)
+        #expect(FluidAudioModel.modelID(for: .ultra) == ultra.model)
+    }
+
     @Test("FluidAudio model routing keeps Redux separate from v2 and v3")
     func parakeetReduxRouting() {
         for (option, version) in [
             (BackendOption.parakeetEnglish, AsrModelVersion.v2),
-            (.parakeetMultilingual, .v3), (.parakeetRedux, .redux),
+            (.parakeetMultilingual, .v3), (.parakeetRedux, .redux), (.parakeetUltra, .ultra),
         ] {
             let resolved = FluidAudioModel.version(for: option.model)
             #expect(resolved == version)

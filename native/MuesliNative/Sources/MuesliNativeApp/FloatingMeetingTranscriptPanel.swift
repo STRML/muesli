@@ -62,16 +62,25 @@ enum FloatingMeetingTranscriptInteraction: Equatable {
 @Observable
 final class FloatingMeetingTranscriptModel {
     let presentation = LiveTranscriptPresentationModel()
+    var speakerColorRoster = SpeakerColorRoster()
     var isPaused = false
     var isPresented = false
     var didCopy = false
 
-    func update(transcript: String, partialYou: String, partialOthers: String) {
+    func update(
+        transcript: String,
+        partialYou: String,
+        partialOthers: String,
+        speakerColorRoster: SpeakerColorRoster? = nil
+    ) {
         presentation.update(
             transcript: transcript,
             partialYou: partialYou,
             partialOthers: partialOthers
         )
+        if let speakerColorRoster, speakerColorRoster != self.speakerColorRoster {
+            self.speakerColorRoster = speakerColorRoster
+        }
     }
 
     func copyToPasteboard() {
@@ -88,6 +97,7 @@ final class FloatingMeetingTranscriptModel {
 
     func reset() {
         presentation.reset()
+        speakerColorRoster = SpeakerColorRoster()
         isPaused = false
         isPresented = false
         didCopy = false
@@ -135,11 +145,17 @@ final class FloatingMeetingTranscriptPanelController {
         hostingView?.superview != nil && hostingView?.isHidden == false
     }
 
-    func update(transcript: String, partialYou: String, partialOthers: String) {
+    func update(
+        transcript: String,
+        partialYou: String,
+        partialOthers: String,
+        speakerColorRoster: SpeakerColorRoster? = nil
+    ) {
         model.update(
             transcript: transcript,
             partialYou: partialYou,
-            partialOthers: partialOthers
+            partialOthers: partialOthers,
+            speakerColorRoster: speakerColorRoster
         )
     }
 
@@ -243,18 +259,6 @@ private struct FloatingMeetingTranscriptPanelView: View {
     let onDismiss: () -> Void
     let onTogglePause: () -> Void
 
-    private var partialYou: String {
-        model.presentation.partialYou.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var partialOthers: String {
-        model.presentation.partialOthers.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var messages: [TranscriptChatMessage] {
-        model.presentation.messages
-    }
-
     private var copyText: String {
         LiveTranscriptCopyContent.text(
             transcript: model.presentation.transcript,
@@ -346,14 +350,13 @@ private struct FloatingMeetingTranscriptPanelView: View {
     private var transcript: some View {
         ScrollView {
             LiveTranscriptFeedView(
-                messages: messages,
-                partialYou: partialYou,
-                partialOthers: partialOthers,
+                paragraphs: model.presentation.paragraphs,
                 horizontalPadding: MuesliTheme.spacing12,
                 topPadding: MuesliTheme.spacing8,
                 bottomPadding: MuesliTheme.spacing8,
                 onOpen: onOpenNotes
             )
+            .environment(\.speakerColorRoster, model.speakerColorRoster)
         }
         .defaultScrollAnchor(.bottom)
     }

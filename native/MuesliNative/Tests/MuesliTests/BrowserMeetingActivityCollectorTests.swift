@@ -126,6 +126,177 @@ struct BrowserMeetingActivityCollectorTests {
         #expect(meetings.map(\.normalizedID) == ["googleMeet:meet.google.com/pwm-txwq-txy"])
     }
 
+    @Test("a browser using the mic finds the call in a background tab")
+    func attributedBrowserFindsCallInBackgroundTab() async {
+        let collector = BrowserMeetingActivityCollector(
+            activeTabURLProvider: { _ in "https://www.eftps.gov/eftps/payments" },
+            allTabURLsProvider: { _ in [
+                "https://www.eftps.gov/eftps/payments",
+                "https://admin.teams.microsoft.com/dashboard",
+                "https://meet.google.com/qfm-jwnh-ret",
+            ] }
+        )
+
+        let meetings = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+
+        #expect(meetings.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(meetings.first?.isFocused == false)
+    }
+
+    @Test("a front tab with no URL still lets a browser using the mic find a background call")
+    func frontTabWithoutURLStillScansBackgroundTabs() async {
+        let collector = BrowserMeetingActivityCollector(
+            activeTabProbeResultProvider: { _ in .noURL },
+            allTabURLsProvider: { _ in ["https://meet.google.com/qfm-jwnh-ret"] }
+        )
+
+        let attributed = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+
+        #expect(attributed.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(attributed.first?.isFocused == false)
+    }
+
+    @Test("only room URLs count when scanning background tabs")
+    func backgroundScanRequiresARoomURL() {
+        let rooms = [
+            "https://meet.google.com/qfm-jwnh-ret",
+            "https://us02web.zoom.us/j/81234567890?pwd=abc",
+            "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0",
+            "https://teams.live.com/meet/9312345678901",
+            "https://acme.webex.com/acme/j.php?MTID=m1234abcd",
+        ]
+        let notRooms = [
+            "https://admin.teams.microsoft.com/dashboard",
+            "https://zoom.us/profile",
+            "https://www.eftps.gov/eftps/payments",
+            "https://meet.google.com/landing",
+        ]
+        #expect(rooms.allSatisfy { MeetingURLNormalizer.normalizeRoom($0) != nil })
+        #expect(notRooms.allSatisfy { MeetingURLNormalizer.normalizeRoom($0) == nil })
+    }
+
+    @Test("a slow tab scan keeps the call it found before instead of reporting no meeting")
+    func slowTabScanKeepsTheCachedCall() async {
+        var tabs: [String]? = ["https://meet.google.com/qfm-jwnh-ret"]
+        let collector = BrowserMeetingActivityCollector(
+            activeTabURLProvider: { _ in "https://www.eftps.gov/eftps/payments" },
+            allTabURLsProvider: { _ in tabs }
+        )
+
+        let first = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+        tabs = nil
+        let slow = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(1),
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+        tabs = []
+        let empty = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(2),
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+
+        #expect(first.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(slow.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(empty.isEmpty)
+    }
+
+    @Test("a slow tab scan keeps the call while the focused window shows an ordinary page")
+    func slowTabScanKeepsTheCachedCallBehindAnOrdinaryFocusedPage() async {
+        var tabs: [String]? = ["https://meet.google.com/qfm-jwnh-ret"]
+        let collector = BrowserMeetingActivityCollector(
+            focusedDocumentURLProvider: { _ in "https://example.com/doc" },
+            activeTabURLProvider: { _ in "https://example.com/doc" },
+            allTabURLsProvider: { _ in tabs }
+        )
+
+        let first = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+        tabs = nil
+        let slow = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(1),
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+
+        #expect(first.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(slow.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+    }
+
+    @Test("a slow front-tab read keeps a background-tab call while the focused window shows an ordinary page")
+    func slowActiveTabReadKeepsTheCachedBackgroundCall() async {
+        var activeTab: BrowserActiveTabProbeResult = .url("https://example.com/doc")
+        let collector = BrowserMeetingActivityCollector(
+            focusedDocumentURLProvider: { _ in "https://example.com/doc" },
+            activeTabProbeResultProvider: { _ in activeTab },
+            allTabURLsProvider: { _ in ["https://meet.google.com/qfm-jwnh-ret"] }
+        )
+
+        let first = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+        activeTab = .timedOut
+        let slow = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(1),
+            scanAllTabsBundleIDs: ["com.google.Chrome"]
+        )
+        let unattributed = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(2)
+        )
+
+        #expect(first.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(slow.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(unattributed.isEmpty)
+    }
+
+    @Test("a browser that is not using the mic is not searched tab by tab")
+    func unattributedBrowserIsNotScannedTabByTab() async {
+        var scanned = false
+        let collector = BrowserMeetingActivityCollector(
+            activeTabURLProvider: { _ in "https://www.eftps.gov/eftps/payments" },
+            allTabURLsProvider: { _ in scanned = true; return ["https://meet.google.com/qfm-jwnh-ret"] }
+        )
+
+        let meetings = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now
+        )
+
+        #expect(meetings.isEmpty)
+        #expect(!scanned)
+    }
+
     @Test("refresh prefers listed meeting URL over focused non-meeting document")
     func refreshPrefersListedMeetingURLOverFocusedNonMeetingDocument() async {
         let collector = BrowserMeetingActivityCollector(
@@ -418,6 +589,145 @@ struct BrowserMeetingActivityCollectorTests {
         #expect(cached.first?.isFocused == false)
     }
 
+    @Test("throttled refreshes preserve background-tab call behind an ordinary page until a real scan finds none")
+    func throttledRefreshesPreserveBackgroundCallBehindOrdinaryPageUntilRealScanClears() async {
+        var tabs = [
+            "https://www.eftps.gov/eftps/payments",
+            "https://meet.google.com/qfm-jwnh-ret",
+        ]
+        let collector = BrowserMeetingActivityCollector(
+            focusedDocumentURLProvider: { _ in "https://www.eftps.gov/eftps/payments" },
+            activeTabURLProvider: { _ in "https://www.eftps.gov/eftps/payments" },
+            allTabURLsProvider: { _ in tabs }
+        )
+
+        let initial = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in true }
+        )
+        let throttled = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(3),
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+        let nonRefreshAfterThrottled = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: false,
+            now: now.addingTimeInterval(6),
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+
+        tabs = ["https://www.eftps.gov/eftps/payments"]
+        let realScanCleared = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(15),
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in true }
+        )
+        let cachedAfterRealScanCleared = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: false,
+            now: now.addingTimeInterval(16),
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+
+        #expect(initial.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(initial.first?.isFocused == false)
+        #expect(throttled.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(throttled.first?.isFocused == false)
+        #expect(nonRefreshAfterThrottled.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(realScanCleared.isEmpty)
+        #expect(cachedAfterRealScanCleared.isEmpty)
+    }
+
+    @Test("throttled refreshes preserve background-tab call without a document URL and clear when browser releases sensors")
+    func throttledRefreshesPreserveBackgroundCallWithoutDocumentURLUntilSensorsRelease() async {
+        let collector = BrowserMeetingActivityCollector(
+            documentURLProbeProvider: { _ in .noDocumentURL },
+            activeTabProbeResultProvider: { _ in .noURL },
+            allTabURLsProvider: { _ in ["https://meet.google.com/qfm-jwnh-ret"] }
+        )
+
+        let initial = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in true }
+        )
+        let throttled = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(3),
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+        let releasedSensors = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(6),
+            scanAllTabsBundleIDs: [],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+        let cachedAfterRelease = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: false,
+            now: now.addingTimeInterval(7),
+            scanAllTabsBundleIDs: [],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+
+        #expect(initial.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(initial.first?.isFocused == false)
+        #expect(throttled.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(throttled.first?.isFocused == false)
+        #expect(releasedSensors.isEmpty)
+        #expect(cachedAfterRelease.isEmpty)
+    }
+
+    @Test("throttled refresh clears background-tab call behind an ordinary page once browser releases sensors")
+    func throttledRefreshClearsBackgroundCallWhenBrowserReleasesSensorsBehindOrdinaryPage() async {
+        let collector = BrowserMeetingActivityCollector(
+            focusedDocumentURLProvider: { _ in "https://www.eftps.gov/eftps/payments" },
+            activeTabURLProvider: { _ in "https://www.eftps.gov/eftps/payments" },
+            allTabURLsProvider: { _ in ["https://meet.google.com/qfm-jwnh-ret"] }
+        )
+
+        let initial = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now,
+            scanAllTabsBundleIDs: ["com.google.Chrome"],
+            shouldAttemptActiveTabFallback: { _ in true }
+        )
+        let releasedSensors = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: true,
+            now: now.addingTimeInterval(3),
+            scanAllTabsBundleIDs: [],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+        let cachedAfterRelease = await collector.collect(
+            runningApps: [chrome(isActive: true)],
+            refresh: false,
+            now: now.addingTimeInterval(4),
+            scanAllTabsBundleIDs: [],
+            shouldAttemptActiveTabFallback: { _ in false }
+        )
+
+        #expect(initial.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(releasedSensors.isEmpty)
+        #expect(cachedAfterRelease.isEmpty)
+    }
+
     @Test("classifyDocumentURLs finds meeting URLs across split-view AXWebAreas")
     func classifyDocumentURLsFindsMeetingAcrossMultipleWebAreas() {
         let splitView = BrowserMeetingActivityCollector.classifyDocumentURLs(
@@ -452,8 +762,8 @@ struct BrowserMeetingActivityCollectorTests {
         }
     }
 
-    @Test("accessibility-only browser (Zen) skips ScriptingBridge fallback")
-    func zenSkipsScriptingBridgeActiveTabFallback() async {
+    @Test("accessibility-only browser (Zen) skips ScriptingBridge, keeps cached room while sensors are active, and clears on release")
+    func zenPreservesCachedRoomWhileSensorsActiveAndClearsOnRelease() async {
         let meet = MeetingURLNormalizer.normalize("https://meet.google.com/qfm-jwnh-ret")!
         var probe: BrowserDocumentURLProbeResult = .meeting(meet, isFocused: true)
         var attemptedActiveTabFallback = false
@@ -465,30 +775,43 @@ struct BrowserMeetingActivityCollectorTests {
             runningApps: [zen(isActive: true)],
             refresh: true,
             now: now,
+            scanAllTabsBundleIDs: ["app.zen-browser.zen"],
             shouldAttemptActiveTabFallback: { _ in
                 attemptedActiveTabFallback = true
                 return true
             }
         )
 
-        // Gecko browsers expose the URL through AXWebArea; when the focused tab
-        // is not a meeting, no ScriptingBridge active-tab probe is attempted.
+        // User switches to another tab in Zen while still on the call (mic/camera held).
         probe = .nonMeetingDocument(isFocused: true)
-        let nonMeeting = await collector.collect(
+        let switchedTabDuringCall = await collector.collect(
             runningApps: [zen(isActive: true)],
             refresh: true,
             now: now.addingTimeInterval(3),
+            scanAllTabsBundleIDs: ["app.zen-browser.zen"],
             shouldAttemptActiveTabFallback: { _ in
                 attemptedActiveTabFallback = true
                 return true
             }
         )
 
-        probe = .noDocumentURL
-        let noDocumentURL = await collector.collect(
-            runningApps: [zen(isActive: true)],
+        // Call ends: Zen releases mic/camera, and even an unfocused window's non-meeting page clears the cache.
+        probe = .nonMeetingDocument(isFocused: false)
+        let afterCallEnded = await collector.collect(
+            runningApps: [zen(isActive: false)],
             refresh: true,
             now: now.addingTimeInterval(6),
+            scanAllTabsBundleIDs: [],
+            shouldAttemptActiveTabFallback: { _ in
+                attemptedActiveTabFallback = true
+                return true
+            }
+        )
+        let cachedAfterCallEnded = await collector.collect(
+            runningApps: [zen(isActive: false)],
+            refresh: false,
+            now: now.addingTimeInterval(7),
+            scanAllTabsBundleIDs: [],
             shouldAttemptActiveTabFallback: { _ in
                 attemptedActiveTabFallback = true
                 return true
@@ -498,8 +821,112 @@ struct BrowserMeetingActivityCollectorTests {
         #expect(attemptedActiveTabFallback == false)
         #expect(initial.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
         #expect(initial.first?.isFocused == true)
-        #expect(nonMeeting.isEmpty)
-        #expect(noDocumentURL.isEmpty)
+        #expect(switchedTabDuringCall.map(\.normalizedID) == ["googleMeet:meet.google.com/qfm-jwnh-ret"])
+        #expect(switchedTabDuringCall.first?.isFocused == false)
+        #expect(afterCallEnded.isEmpty)
+        #expect(cachedAfterCallEnded.isEmpty)
+    }
+
+    @Test("wedged browser probe pins at most one worker thread, does not block other browsers, and recovers when unblocked")
+    func wedgedBrowserProbeDoesNotLeakThreadsAndRecovers() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() -> Int {
+                lock.withLock {
+                    value += 1
+                    return value
+                }
+            }
+            var current: Int { lock.withLock { value } }
+        }
+
+        let runner = BrowserScriptingBridgeProbeRunner()
+        let arcEntered = DispatchSemaphore(value: 0)
+        let releaseArc = DispatchSemaphore(value: 0)
+        let arcFinished = DispatchSemaphore(value: 0)
+        let arcInvocations = Counter()
+
+        // First Arc probe blocks indefinitely past the 50ms deadline.
+        let firstArc = await runner.run(
+            bundleID: "company.thebrowser.Browser",
+            deadline: 0.05,
+            timedOutValue: BrowserActiveTabProbeResult.timedOut
+        ) {
+            _ = arcInvocations.increment()
+            arcEntered.signal()
+            releaseArc.wait()
+            arcFinished.signal()
+            return .url("https://meet.google.com/aaa-bbbb-ccc")
+        }
+        #expect(firstArc.logLabel == "timedOut")
+        #expect(arcEntered.wait(timeout: .now() + 2) == .success)
+        #expect(runner.isInFlight(bundleID: "company.thebrowser.Browser"))
+
+        // Repeated polls (both active-tab and background-tab) must short-circuit immediately
+        // without spawning additional threads or invoking the blocked operation again.
+        let burstStart = Date()
+        for _ in 0..<25 {
+            let skippedActive = await runner.run(
+                bundleID: "company.thebrowser.Browser",
+                deadline: 1.0,
+                timedOutValue: BrowserActiveTabProbeResult.timedOut
+            ) {
+                _ = arcInvocations.increment()
+                return .noURL
+            }
+            #expect(skippedActive.logLabel == "timedOut")
+
+            let skippedAllTabs = await runner.run(
+                bundleID: "company.thebrowser.Browser",
+                deadline: 1.0,
+                timedOutValue: [String]?.none
+            ) {
+                _ = arcInvocations.increment()
+                return ["https://meet.google.com/aaa-bbbb-ccc"]
+            }
+            #expect(skippedAllTabs == nil)
+        }
+        #expect(Date().timeIntervalSince(burstStart) < 0.5)
+        #expect(arcInvocations.current == 1)
+
+        // Meanwhile, another browser on a different bundleID probes normally without blocking.
+        let chromeResult = await runner.run(
+            bundleID: "com.google.Chrome",
+            deadline: 1.0,
+            timedOutValue: BrowserActiveTabProbeResult.timedOut
+        ) {
+            .url("https://meet.google.com/qfm-jwnh-ret")
+        }
+        if case .url(let url) = chromeResult {
+            #expect(url == "https://meet.google.com/qfm-jwnh-ret")
+        } else {
+            Issue.record("Expected Chrome probe to succeed while Arc is wedged, got \(chromeResult.logLabel)")
+        }
+
+        // Unblock the original wedged Arc call and wait for its defer to clear the gate.
+        releaseArc.signal()
+        #expect(arcFinished.wait(timeout: .now() + 2) == .success)
+        for _ in 0..<100 where runner.isInFlight(bundleID: "company.thebrowser.Browser") {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!runner.isInFlight(bundleID: "company.thebrowser.Browser"))
+
+        // Recovery: the next Arc probe runs and returns fresh data.
+        let recovered = await runner.run(
+            bundleID: "company.thebrowser.Browser",
+            deadline: 1.0,
+            timedOutValue: BrowserActiveTabProbeResult.timedOut
+        ) {
+            _ = arcInvocations.increment()
+            return .url("https://meet.google.com/xyz-uvwx-rst")
+        }
+        if case .url(let url) = recovered {
+            #expect(url == "https://meet.google.com/xyz-uvwx-rst")
+        } else {
+            Issue.record("Expected Arc probe to recover after unblock, got \(recovered.logLabel)")
+        }
+        #expect(arcInvocations.current == 2)
     }
 
     // MARK: - Objective-C ScriptingBridge Exception Boundary

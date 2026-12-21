@@ -294,6 +294,8 @@ struct MeetingsView: View {
                     backLabel: appState.meetingChatDocumentTarget != nil ? (appState.meetingSourceReturnsToTimeTurner ? "Back to Time Turner" : "Back to Chat") : "Back to Meetings"
                 )
                 .id(meeting.id)
+            } else if appState.isFolderInboxSelected {
+                FolderInboxView(appState: appState, controller: controller)
             } else {
                 browserView
             }
@@ -356,7 +358,7 @@ struct MeetingsView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
 
                 if showsPeople {
-                    MeetingPeopleDirectory(controller: controller)
+                    PeopleDirectoryView(controller: controller)
                 } else {
                 if !appState.visibleUpcomingCalendarEvents.isEmpty {
                     comingUpSection
@@ -386,6 +388,7 @@ struct MeetingsView: View {
                                 hasFollowUps: presentation.meetingIDsWithFollowUps.contains(meeting.id),
                                 localeVersion: localeChangeVersion,
                                 folders: appState.folders,
+                                isPrivate: appState.privateMeetingIDs.contains(meeting.id),
                                 browsedFolderID: appState.selectedFolderID,
                                 onSelect: { controller.showMeetingDocument(id: meeting.id) },
                                 onMove: { folderID in
@@ -564,79 +567,30 @@ struct MeetingsView: View {
             let groups = groupedUpcomingEvents
             let lastGroupId = groups.last?.id
             ForEach(groups) { group in
-                HStack(alignment: .top, spacing: 20) {
-                    // Date column
-                    VStack(alignment: .center, spacing: 2) {
-                        Text(group.dayNumber)
-                            .font(MuesliTheme.font(size: 24))
-                            .foregroundStyle(group.isToday ? MuesliTheme.accentText : MuesliTheme.textPrimary)
-                        Text(group.dayLabel)
-                            .font(MuesliTheme.font(size: 11, weight: .medium))
-                            .foregroundStyle(group.isToday ? MuesliTheme.accentText : MuesliTheme.textSecondary)
-                        Text(group.dayOfWeek)
-                            .font(MuesliTheme.font(size: 10))
-                            .foregroundStyle(MuesliTheme.textSecondary)
+                // Date beside the events when there is room; above them when the pane is narrow.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 20) {
+                        dateColumn(for: group)
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(group.events) { event in
+                                upcomingEventRow(event, isToday: group.isToday, stacked: false)
+                            }
+                        }
                     }
-                    .frame(width: 60)
 
-                    // Events column
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(group.events) { event in
-                            HStack(spacing: 8) {
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .fill(group.isToday ? MuesliTheme.accent : MuesliTheme.textSecondary.opacity(0.4))
-                                    .frame(width: 3, height: 36)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(event.title)
-                                        .font(MuesliTheme.font(size: 13, weight: .medium))
-                                        .foregroundStyle(MuesliTheme.textPrimary)
-                                        .lineLimit(1)
-
-                                    Text(formatTimeRange(event))
-                                        .font(MuesliTheme.font(size: 11))
-                                        .foregroundStyle(MuesliTheme.textSecondary)
-                                }
-
-                                Spacer()
-
-                                if let meetingURL = event.meetingURL,
-                                   !appState.isMeetingRecording,
-                                   !appState.isMeetingStarting {
-                                    joinActionControl(for: event, meetingURL: meetingURL)
-                                }
-
-                                let plannedFolder = appState.config.plannedFolderID(
-                                    for: event.resolvedCalendarOccurrence.identityKey,
-                                    existingFolderIDs: Set(appState.folders.map(\.id))
-                                ).flatMap { id in appState.folders.first { $0.id == id } }
-                                Menu {
-                                    Button("All Meetings") {
-                                        controller.planFolder(nil, for: event)
-                                    }
-                                    Divider()
-                                    ForEach(appState.folders) { folder in
-                                        Button(folder.name) {
-                                            controller.planFolder(folder.id, for: event)
-                                        }
-                                    }
-                                } label: {
-                                    Text(plannedFolder?.name ?? "Add to folder")
-                                        .font(MuesliTheme.font(size: 10, weight: .medium))
-                                        .foregroundStyle(MuesliTheme.textSecondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(MuesliTheme.surfacePrimary)
-                                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 4)
-                                                .strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 0.5)
-                                        )
-                                }
-                                .menuStyle(.borderlessButton)
-                                .fixedSize()
-
-                                hideEventButton(event)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text(group.dayNumber)
+                                .font(MuesliTheme.font(size: 18, weight: .light))
+                            Text(group.dayLabel)
+                                .font(MuesliTheme.font(size: 11, weight: .medium))
+                            Text(group.dayOfWeek)
+                                .font(MuesliTheme.font(size: 10))
+                        }
+                        .foregroundStyle(group.isToday ? MuesliTheme.accentText : MuesliTheme.textSecondary)
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(group.events) { event in
+                                upcomingEventRow(event, isToday: group.isToday, stacked: true)
                             }
                         }
                     }
@@ -657,6 +611,93 @@ struct MeetingsView: View {
         )
     }
 
+    private func dateColumn(for group: UpcomingEventGroup) -> some View {
+        VStack(alignment: .center, spacing: 2) {
+            Text(group.dayNumber)
+                .font(MuesliTheme.font(size: 24, weight: .light))
+                .foregroundStyle(group.isToday ? MuesliTheme.accentText : MuesliTheme.textPrimary)
+            Text(group.dayLabel)
+                .font(MuesliTheme.font(size: 11, weight: .medium))
+                .foregroundStyle(group.isToday ? MuesliTheme.accentText : MuesliTheme.textSecondary)
+            Text(group.dayOfWeek)
+                .font(MuesliTheme.font(size: 10))
+                .foregroundStyle(MuesliTheme.textSecondary)
+        }
+        .frame(width: 60)
+    }
+
+    /// One calendar event. `stacked` puts the controls on their own wrapping line under the title for
+    /// a narrow pane; unstacked keeps everything on one row.
+    @ViewBuilder
+    private func upcomingEventRow(_ event: UnifiedCalendarEvent, isToday: Bool, stacked: Bool) -> some View {
+        let heading = HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(isToday ? MuesliTheme.accent : MuesliTheme.textSecondary.opacity(0.4))
+                .frame(width: 3, height: 36)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(event.title)
+                    .font(MuesliTheme.font(size: 13, weight: .medium))
+                    .foregroundStyle(MuesliTheme.textPrimary)
+                    .lineLimit(stacked ? 2 : 1)
+
+                Text(formatTimeRange(event))
+                    .font(MuesliTheme.font(size: 11))
+                    .foregroundStyle(MuesliTheme.textSecondary)
+            }
+        }
+        if stacked {
+            VStack(alignment: .leading, spacing: 6) {
+                heading
+                WrappingHStack(spacing: 8, lineSpacing: 6) {
+                    eventActionControls(for: event)
+                    plannedFolderMenu(for: event)
+                    hideEventButton(event)
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                heading
+                Spacer()
+                eventActionControls(for: event)
+                plannedFolderMenu(for: event)
+                hideEventButton(event)
+            }
+        }
+    }
+
+    private func plannedFolderMenu(for event: UnifiedCalendarEvent) -> some View {
+        let plannedFolder = appState.config.plannedFolderID(
+            for: event.resolvedCalendarOccurrence.identityKey,
+            existingFolderIDs: Set(appState.folders.map(\.id))
+        ).flatMap { id in appState.folders.first { $0.id == id } }
+        return Menu {
+            Button("All Meetings") {
+                controller.planFolder(nil, for: event)
+            }
+            Divider()
+            ForEach(appState.folders) { folder in
+                Button(folder.name) {
+                    controller.planFolder(folder.id, for: event)
+                }
+            }
+        } label: {
+            Text(plannedFolder?.name ?? "Add to folder")
+                .font(MuesliTheme.font(size: 10, weight: .medium))
+                .foregroundStyle(MuesliTheme.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(MuesliTheme.surfacePrimary)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 0.5)
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
     }()
@@ -665,6 +706,108 @@ struct MeetingsView: View {
         let f = Self.timeFormatter
         return "\(f.string(from: event.startDate)) – \(f.string(from: event.endDate))"
     }
+
+    /// Explicit buttons while an event is happening now (or about to), so a missed notification
+    /// never blocks starting; otherwise the compact join control for events with a link.
+    @ViewBuilder
+    private func eventActionControls(for event: UnifiedCalendarEvent) -> some View {
+        // Re-evaluated every 20 seconds so the buttons appear as the event goes live.
+        SwiftUI.TimelineView(.periodic(from: .now, by: 20)) { context in
+            let recording = recordingContext(for: event)
+            let live = LiveCalendarEventActions.visibleActions(
+                start: event.startDate,
+                end: event.endDate,
+                now: context.date,
+                hasMeetingURL: event.meetingURL != nil,
+                recording: recording
+            )
+            if !live.isEmpty {
+                liveEventButtons(live, for: event)
+            } else if let meetingURL = event.meetingURL, recording == .idle {
+                joinActionControl(for: event, meetingURL: meetingURL)
+            }
+        }
+    }
+
+    private func recordingContext(for event: UnifiedCalendarEvent) -> LiveRecordingContext {
+        let activeRow = appState.activeMeetingID.flatMap { id in appState.meetingRows.first { $0.id == id } }
+        let activeIsThisEvent = activeRow.map {
+            $0.calendarOccurrence?.identityKey == event.resolvedCalendarOccurrence.identityKey
+                || $0.calendarEventID == event.id
+        } ?? false
+        return LiveRecordingContext.make(
+            isRecording: appState.isMeetingRecording,
+            isStarting: appState.isMeetingStarting,
+            activeIsThisEvent: activeIsThisEvent
+        )
+    }
+
+    private func liveEventButtons(_ actions: [LiveCalendarEventAction], for event: UnifiedCalendarEvent) -> some View {
+        HStack(spacing: 6) {
+            ForEach(actions, id: \.self) { action in
+                switch action {
+                case .joinAndTranscribe:
+                    Button {
+                        if let meetingURL = event.meetingURL {
+                            performJoinAction(.joinAndRecord, for: event, meetingURL: meetingURL)
+                        }
+                    } label: {
+                        liveButtonLabel("Join & Transcribe", symbol: MeetingJoinDefaultAction.joinAndRecord.symbolName, filled: true)
+                    }
+                    .buttonStyle(.plain)
+                case .transcribe:
+                    Button {
+                        controller.recordOnly(
+                            title: event.title,
+                            meetingURL: event.meetingURL,
+                            endDate: event.endDate,
+                            calendarOccurrence: event.resolvedCalendarOccurrence
+                        )
+                    } label: {
+                        liveButtonLabel("Transcribe", symbol: MeetingJoinDefaultAction.recordOnly.symbolName, filled: false)
+                    }
+                    .buttonStyle(.plain)
+                case .switchAndJoin:
+                    Button {
+                        controller.switchRecording(to: event, join: true)
+                    } label: {
+                        liveButtonLabel("Switch & Join", symbol: MeetingJoinDefaultAction.joinAndRecord.symbolName, filled: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stops the recording that is still running, then joins and transcribes this meeting")
+                case .switchAndTranscribe:
+                    Button {
+                        controller.switchRecording(to: event, join: false)
+                    } label: {
+                        liveButtonLabel("Switch & Transcribe", symbol: MeetingJoinDefaultAction.recordOnly.symbolName, filled: false)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stops the recording that is still running, then transcribes this meeting")
+                }
+            }
+        }
+    }
+
+    private func liveButtonLabel(_ title: String, symbol: String, filled: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 9))
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+        }
+        .foregroundStyle(filled ? Color.white : Self.joinActionGreen)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(filled ? Self.joinActionGreen : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(Self.joinActionGreen, lineWidth: filled ? 0 : 1)
+        )
+    }
+
+    private static let joinActionGreen = Color(nsColor: NSColor(red: 0.20, green: 0.72, blue: 0.53, alpha: 1.0))
+    private static let joinActionGreenDarker = Color(nsColor: NSColor(red: 0.15, green: 0.58, blue: 0.42, alpha: 1.0))
 
     /// Split control mirroring the meeting notification panel: the primary segment runs
     /// the default action from Settings, the chevron offers the other two.
@@ -781,6 +924,14 @@ struct MeetingsView: View {
                         browserHeaderActions
                     }
                 }
+
+                // A narrow pane: the actions wrap instead of widening the page.
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+                    browserHeaderTitle
+                    WrappingHStack(spacing: MuesliTheme.spacing8, lineSpacing: MuesliTheme.spacing8) {
+                        browserHeaderActionItems
+                    }
+                }
             }
 
             browserHeaderMeta(meetingCount: meetingCount)
@@ -836,6 +987,39 @@ struct MeetingsView: View {
     @ViewBuilder
     private var browserHeaderActions: some View {
         HStack(spacing: MuesliTheme.spacing8) {
+            browserHeaderActionItems
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private var browserHeaderActionItems: some View {
+        Group {
+            Button {
+                controller.startInPersonMeetingRecording()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.2.wave.2")
+                        .font(MuesliTheme.font(size: 11, weight: .semibold))
+                    Text("In-person")
+                        .font(MuesliTheme.font(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(MuesliTheme.textPrimary)
+                .padding(.horizontal, MuesliTheme.spacing12)
+                .padding(.vertical, 8)
+                .background(MuesliTheme.surfacePrimary)
+                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                .overlay(
+                    RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall)
+                        .strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(appState.isMeetingRecording || appState.isMeetingStarting)
+            .help("Record a room with the microphone only and label the speakers")
+            .fixedSize()
+
             Menu {
                 Button("Audio files…") { controller.importAudioFiles(folderID: appState.selectedFolderID) }
                 Button("Granola…") {
@@ -883,12 +1067,35 @@ struct MeetingsView: View {
             .buttonStyle(.muesli(.secondary))
             .fixedSize()
         }
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
     private func activeMeetingBanner(_ meeting: MeetingRecord) -> some View {
-        HStack(spacing: MuesliTheme.spacing12) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: MuesliTheme.spacing12) {
+                activeMeetingInfo(meeting)
+                Spacer(minLength: MuesliTheme.spacing12)
+                HStack(spacing: MuesliTheme.spacing12) { activeMeetingActions(meeting) }
+                    .fixedSize()
+            }
+            VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
+                activeMeetingInfo(meeting)
+                WrappingHStack(spacing: MuesliTheme.spacing8, lineSpacing: MuesliTheme.spacing8) {
+                    activeMeetingActions(meeting)
+                }
+            }
+        }
+        .padding(MuesliTheme.spacing12)
+        .background(MuesliTheme.backgroundRaised)
+        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerLarge))
+        .overlay(
+            RoundedRectangle(cornerRadius: MuesliTheme.cornerLarge)
+                .strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 1)
+        )
+    }
+
+
+    private func activeMeetingInfo(_ meeting: MeetingRecord) -> some View {
             HStack(spacing: 8) {
                 Circle()
                     .fill(activeMeetingStatusColor(for: meeting))
@@ -903,9 +1110,10 @@ struct MeetingsView: View {
                         .foregroundStyle(MuesliTheme.textSecondary)
                 }
             }
+    }
 
-            Spacer(minLength: MuesliTheme.spacing12)
-
+    @ViewBuilder
+    private func activeMeetingActions(_ meeting: MeetingRecord) -> some View {
             Button {
                 controller.showMeetingDocument(id: meeting.id)
             } label: {
@@ -951,14 +1159,6 @@ struct MeetingsView: View {
                 .buttonStyle(.muesli(.recording))
                 .disabled(!appState.isMeetingRecording)
             }
-        }
-        .padding(MuesliTheme.spacing12)
-        .background(MuesliTheme.backgroundRaised)
-        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerLarge))
-        .overlay(
-            RoundedRectangle(cornerRadius: MuesliTheme.cornerLarge)
-                .strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 1)
-        )
     }
 
     private func activeMeetingStatusText(for meeting: MeetingRecord) -> String {
@@ -1091,345 +1291,5 @@ struct MeetingsView: View {
         return appState.selectedFolderID == nil
             ? "Start a recording from the menu bar to create your first meeting note."
             : "Choose another folder or move a meeting here from the browser."
-    }
-}
-
-
-/// The meeting directory uses the same bounded indexed queries as global search.
-private struct MeetingPeopleDirectory: View {
-    let controller: MuesliController
-    @State private var query = ""
-    @State private var people: [MeetingParticipantDraft] = []
-    @State private var selected: MeetingParticipantDraft?
-    @State private var meetings: [GlobalSearchResult] = []
-    @State private var moreMeetings = false
-    @State private var displayedMeetingsRevision: [Int64]?
-    @State private var meetingPageGeneration = UUID()
-    @State private var duplicates: [DuplicateMeetingPeople] = []
-    @State private var history: [MeetingPeopleMerge] = []
-    @State private var candidate: DuplicateMeetingPeople?
-    @State private var personToDelete: MeetingParticipantDraft?
-    @State private var hoveredPersonID: String?
-    @State private var hoveredDeletePersonID: String?
-    @State private var peopleError: String?
-    @State private var meetingsError: String?
-    @State private var reviewError: String?
-    @State private var actionError: String?
-    @State private var busy = false
-    @State private var revision = 0
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if let selected {
-                HStack(alignment: .center, spacing: 12) {
-                    Button { self.selected = nil; meetings = [] } label: {
-                        Label("People", systemImage: "chevron.left")
-                    }.buttonStyle(.muesli(.quiet))
-                    Spacer()
-                    if selected.personID != nil {
-                        Button(role: .destructive) {
-                            personToDelete = selected
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                        .buttonStyle(.muesli(.destructive))
-                        .disabled(busy)
-                        .accessibilityLabel("Delete \(selected.displayName)")
-                    }
-                }
-                Text(selected.displayName).font(MuesliTheme.title2())
-                if let email = selected.emailAddress { Text(email).foregroundStyle(MuesliTheme.textSecondary) }
-                if meetings.isEmpty { Text("No meetings found.").foregroundStyle(MuesliTheme.textSecondary) }
-                ForEach(meetings) { meeting in
-                    Button {
-                        if let id = Int64(meeting.sourceID) { controller.showMeetingDocument(id: id) }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(meeting.title).font(MuesliTheme.headline())
-                                Text(meeting.date.formatted(date: .abbreviated, time: .shortened))
-                                    .font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.textSecondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(MuesliTheme.textSecondary)
-                        }.padding(12).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                }
-                if moreMeetings {
-                    Button("Show more meetings") { Task { await loadMeetings(selected, append: true) } }
-                        .buttonStyle(.muesli(.quiet)).disabled(busy)
-                }
-            } else {
-                TextField("Search people…", text: $query)
-                    .textFieldStyle(.roundedBorder).accessibilityLabel("Search people")
-                if !duplicates.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Possible duplicates", systemImage: "person.2.fill")
-                            .font(MuesliTheme.headline())
-                            .foregroundStyle(MuesliTheme.warningText)
-                        if duplicates.count == 100 {
-                            Text("Showing the first 100 pairs.").font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.textSecondary)
-                        }
-                        ForEach(duplicates) { pair in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(pair.first.displayName) · \(pair.second.displayName)")
-                                    Text(pair.evidence.hasPrefix("contact:") ? "Same contact" : "Same email: \(pair.evidence)")
-                                        .font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.warningText)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                                Button { candidate = pair } label: {
-                                    Text("Review")
-                                        .font(MuesliTheme.callout())
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                }
-                                .buttonStyle(.muesli(.secondary))
-                                .fixedSize()
-                                .disabled(busy)
-                            }
-                            .padding(16)
-                            .background {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(MuesliTheme.backgroundRaised)
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(MuesliTheme.warningText.opacity(0.10))
-                                    }
-                            }
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(MuesliTheme.warningText.opacity(0.35), lineWidth: 1)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                    }
-                }
-                if !history.isEmpty {
-                    DisclosureGroup("Merged people") {
-                        ForEach(history) { merge in
-                            HStack {
-                                Text("\(merge.sourceName) → \(merge.targetName)")
-                                Spacer()
-                                Button("Undo") { Task { await undo(merge) } }.disabled(busy)
-                            }.padding(.vertical, 5)
-                        }
-                    }
-                }
-                if people.isEmpty {
-                    Text("No people found.").foregroundStyle(MuesliTheme.textSecondary)
-                } else {
-                    if people.count == 100 {
-                        Text("Showing the first 100 people. Search to narrow the list.").font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.textSecondary)
-                    }
-                    LazyVStack(spacing: 0) {
-                        ForEach(people, id: \.participantIdentifier) { person in
-                            personRow(person)
-                        }
-                    }
-                }
-            }
-            Group {
-                if let peopleError { Text(peopleError) }
-                if let meetingsError { Text(meetingsError) }
-                if let reviewError { Text(reviewError) }
-                if let actionError { Text(actionError) }
-            }.font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.textSecondary)
-        }
-        .task(id: "\(query)|\(revision)") {
-            do {
-                try await Task.sleep(for: .milliseconds(200))
-                let result = try await controller.globalSearchWorker.people(matching: query)
-                guard !Task.isCancelled else { return }
-                people = result
-                peopleError = nil
-            } catch is CancellationError {} catch {
-                guard !Task.isCancelled else { return }
-                peopleError = "People couldn’t load. Try again."
-            }
-        }
-        .task(id: selected?.personID) {
-            meetingPageGeneration = UUID()
-            meetings = []; moreMeetings = false; displayedMeetingsRevision = nil; meetingsError = nil
-            if let selected { await loadMeetings(selected, append: false) }
-        }
-        .task(id: revision) { await refreshReview() }
-        .onReceive(NotificationCenter.default.publisher(for: .meetingParticipantsDidChange)) { _ in revision += 1 }
-        .confirmationDialog("Merge these people?", isPresented: Binding(get: { candidate != nil }, set: { if !$0 { candidate = nil } }), titleVisibility: .visible, presenting: candidate) { pair in
-            Button("Merge as \(pair.first.displayName)") { Task { await merge(pair, keep: pair.first) } }
-            Button("Merge as \(pair.second.displayName)") { Task { await merge(pair, keep: pair.second) } }
-            Button("Cancel", role: .cancel) { candidate = nil }
-        } message: { pair in
-            Text("Choose a name for the merged person. Their meetings and email addresses will be combined. You can undo this from Merged people.")
-        }
-        .confirmationDialog(
-            "Delete \(personToDelete?.displayName ?? "person")?",
-            isPresented: Binding(get: { personToDelete != nil }, set: { if !$0 { personToDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: personToDelete
-        ) { person in
-            Button("Delete Person", role: .destructive) { Task { await delete(person) } }
-            Button("Cancel", role: .cancel) { personToDelete = nil }
-        } message: { person in
-            Text("This removes \(person.displayName) from People and unlinks them from their meetings. Transcripts and Apple Contacts are not affected.")
-        }
-    }
-
-    @ViewBuilder
-    private func personRow(_ person: MeetingParticipantDraft) -> some View {
-        let rowKey = person.personID ?? person.participantIdentifier
-        let isHovered = hoveredPersonID == rowKey
-        HStack(spacing: 8) {
-            Button { selected = person } label: {
-                HStack {
-                    Image(systemName: "person.crop.circle").foregroundStyle(MuesliTheme.accentText)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(person.displayName).font(MuesliTheme.headline())
-                        if let email = person.emailAddress {
-                            Text(email).font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.textSecondary)
-                        }
-                    }
-                    Spacer()
-                }.padding(.vertical, 12).padding(.leading, 12).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-
-            if person.personID != nil {
-                let isDeleteHovered = hoveredDeletePersonID == rowKey
-                Button(role: .destructive) {
-                    personToDelete = person
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(isDeleteHovered ? MuesliTheme.recording : MuesliTheme.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(isDeleteHovered ? MuesliTheme.recording.opacity(MuesliTheme.destructiveTintHover) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .opacity(isHovered ? 1 : 0)
-                .allowsHitTesting(isHovered && !busy)
-                .disabled(busy)
-                .onHover { hovering in
-                    hoveredDeletePersonID = hovering ? rowKey : (hoveredDeletePersonID == rowKey ? nil : hoveredDeletePersonID)
-                }
-                .help("Delete \(person.displayName)")
-                .accessibilityLabel("Delete \(person.displayName)")
-            }
-
-            Image(systemName: "chevron.right")
-                .foregroundStyle(MuesliTheme.textSecondary)
-                .padding(.trailing, 12)
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isHovered ? MuesliTheme.backgroundHover : Color.clear)
-        )
-        .onHover { hovering in
-            hoveredPersonID = hovering ? rowKey : (hoveredPersonID == rowKey ? nil : hoveredPersonID)
-        }
-        .contextMenu {
-            if person.personID != nil {
-                Button(role: .destructive) {
-                    personToDelete = person
-                } label: {
-                    Label("Delete Person", systemImage: "trash")
-                }
-            }
-        }
-    }
-
-    private func refreshReview() async {
-        do {
-            duplicates = try await controller.globalSearchWorker.duplicatePeople()
-            history = try await controller.globalSearchWorker.peopleMergeHistory()
-            guard !Task.isCancelled else { return }
-            reviewError = nil
-        } catch is CancellationError {} catch {
-            guard !Task.isCancelled else { return }
-            reviewError = "Duplicate review couldn’t load."
-        }
-    }
-
-    private func merge(_ pair: DuplicateMeetingPeople, keep: MeetingParticipantDraft) async {
-        guard let target = keep.personID else { return }
-        let other = pair.first.personID == target ? pair.second.personID : pair.first.personID
-        guard let other else { return }
-        busy = true; defer { busy = false }
-        do {
-            try await controller.globalSearchWorker.mergePeople(targetID: target, sourceID: other)
-            candidate = nil; actionError = nil; revision += 1
-        } catch { actionError = error.localizedDescription; revision += 1 }
-    }
-
-    private func undo(_ merge: MeetingPeopleMerge) async {
-        busy = true; defer { busy = false }
-        do {
-            try await controller.globalSearchWorker.undoPeopleMerge(id: merge.id)
-            actionError = nil; revision += 1
-        } catch { actionError = error.localizedDescription }
-    }
-
-    private func delete(_ person: MeetingParticipantDraft) async {
-        guard let personID = person.personID else { return }
-        busy = true; defer { busy = false }
-        do {
-            _ = try await controller.globalSearchWorker.deletePerson(id: personID)
-            personToDelete = nil
-            if selected?.personID == personID {
-                selected = nil
-                meetings = []
-            }
-            actionError = nil
-            revision += 1
-            NotificationCenter.default.post(name: .meetingParticipantsDidChange, object: nil)
-        } catch {
-            actionError = "Couldn’t delete \(person.displayName). Try again."
-            revision += 1
-        }
-    }
-
-    private func loadMeetings(_ person: MeetingParticipantDraft, append: Bool) async {
-        guard !append || !busy else { return }
-        if !append { meetingPageGeneration = UUID() }
-        let generation = meetingPageGeneration
-        if append { busy = true }
-        defer { if append { busy = false } }
-        do {
-            var token = try await controller.globalSearchWorker.changeToken()
-            guard !Task.isCancelled, meetingPageGeneration == generation, selected?.participantIdentifier == person.participantIdentifier else { return }
-            if append, displayedMeetingsRevision != token {
-                await loadMeetings(person, append: false)
-                return
-            }
-            var request = GlobalSearchQuery(text: "", kinds: [.meeting], person: person, limit: 101)
-            if append { request.offset = meetings.count }
-            var found = try await controller.globalSearchWorker.search(request)
-            guard !Task.isCancelled, meetingPageGeneration == generation, selected?.participantIdentifier == person.participantIdentifier else { return }
-            var latest = try await controller.globalSearchWorker.changeToken()
-            guard !Task.isCancelled, meetingPageGeneration == generation, selected?.participantIdentifier == person.participantIdentifier else { return }
-            if !append && latest != token {
-                token = latest
-                found = try await controller.globalSearchWorker.search(request)
-                latest = try await controller.globalSearchWorker.changeToken()
-                guard !Task.isCancelled, meetingPageGeneration == generation, selected?.participantIdentifier == person.participantIdentifier else { return }
-            }
-            if latest != token {
-                if append { await loadMeetings(person, append: false) }
-                else { meetingsError = "Meetings changed. Try again." }
-                return
-            }
-            if append { meetings.append(contentsOf: found.prefix(100)) }
-            else { meetings = Array(found.prefix(100)) }
-            moreMeetings = found.count > 100
-            displayedMeetingsRevision = latest
-            meetingsError = nil
-        } catch is CancellationError {} catch {
-            guard !Task.isCancelled, meetingPageGeneration == generation, selected?.participantIdentifier == person.participantIdentifier else { return }
-            meetingsError = "Meetings couldn’t load."
-        }
     }
 }

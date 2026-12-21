@@ -22,6 +22,7 @@ final class BrowserMeetingActivityCollector {
     private let activeTabURLProviderOverride: ((RunningAppSnapshot) -> String?)?
     private let activeTabProbeResultProvider: ((RunningAppSnapshot) -> BrowserActiveTabProbeResult)?
     private let activeTabFallbackEnabled: Bool
+    private let allTabURLsProvider: ((RunningAppSnapshot) -> [String]?)?
     private var cachedMeetings: [String: CachedBrowserMeeting] = [:]
     private var activeTabFallbacksAwaitingFreshResult: Set<String> = []
     private var loggedAutomationFailures: Set<String> = []
@@ -32,8 +33,10 @@ final class BrowserMeetingActivityCollector {
         documentURLProbeProvider: ((RunningAppSnapshot) -> BrowserDocumentURLProbeResult)? = nil,
         activeTabURLProvider: ((RunningAppSnapshot) -> String?)? = nil,
         activeTabProbeResultProvider: ((RunningAppSnapshot) -> BrowserActiveTabProbeResult)? = nil,
-        activeTabFallbackEnabled: Bool = true
+        activeTabFallbackEnabled: Bool = true,
+        allTabURLsProvider: ((RunningAppSnapshot) -> [String]?)? = nil
     ) {
+        self.allTabURLsProvider = allTabURLsProvider
         self.cachedMeetingTTL = cachedMeetingTTL
         self.focusedDocumentURLProvider = focusedDocumentURLProvider
         self.documentURLProbeProvider = documentURLProbeProvider
@@ -46,6 +49,7 @@ final class BrowserMeetingActivityCollector {
         runningApps: [RunningAppSnapshot],
         refresh: Bool,
         now: Date = Date(),
+        scanAllTabsBundleIDs: Set<String> = [],
         shouldAttemptActiveTabFallback: (String) -> Bool = { _ in true }
     ) async -> [BrowserMeetingContext] {
         let browserApps = runningApps.filter { browserBundleIDs.contains($0.bundleID) }
@@ -60,11 +64,12 @@ final class BrowserMeetingActivityCollector {
         for app in browserApps {
             let probeResult = await probeFocusedMeetingURL(
                 for: app,
+                scansAllTabs: scanAllTabsBundleIDs.contains(app.bundleID),
                 shouldAttemptActiveTabFallback: shouldAttemptActiveTabFallback
             )
 
             switch probeResult {
-            case .meeting(let normalized, let isFocused):
+            case .meeting(let normalized, let isFocused, let isFromBackgroundTabScan):
                 let context = BrowserMeetingContext(
                     bundleID: app.bundleID,
                     appName: app.appName,
@@ -74,7 +79,11 @@ final class BrowserMeetingActivityCollector {
                     platform: normalized.platform,
                     isFocused: isFocused
                 )
-                cachedMeetings[app.bundleID] = CachedBrowserMeeting(context: context, observedAt: now)
+                cachedMeetings[app.bundleID] = CachedBrowserMeeting(
+                    context: context,
+                    observedAt: now,
+                    isFromBackgroundTabScan: isFromBackgroundTabScan
+                )
                 activeTabFallbacksAwaitingFreshResult.remove(app.bundleID)
                 liveMeetings.append(context)
             case .noMeeting:
@@ -85,23 +94,40 @@ final class BrowserMeetingActivityCollector {
                 if let cached = cachedMeetings[app.bundleID] {
                     liveMeetings.append(context(cached.context, runningApps: browserApps))
                 }
+            case .throttledWhileScanningAllTabs(let focusedIsNonMeeting):
+                if let cached = cachedMeetings[app.bundleID] {
+                    liveMeetings.append(
+                        context(
+                            cached.context,
+                            runningApps: browserApps,
+                            forceUnfocused: focusedIsNonMeeting
+                        )
+                    )
+                }
             case .skipped:
-                if activeTabFallbacksAwaitingFreshResult.contains(app.bundleID),
-                   let cached = cachedMeetings[app.bundleID] {
-                    liveMeetings.append(context(cached.context, runningApps: browserApps))
+                if let cached = cachedMeetings[app.bundleID] {
+                    if cached.isFromBackgroundTabScan {
+                        // The browser released mic/camera without exposing a focused meeting URL.
+                        cachedMeetings.removeValue(forKey: app.bundleID)
+                        activeTabFallbacksAwaitingFreshResult.remove(app.bundleID)
+                    } else if activeTabFallbacksAwaitingFreshResult.contains(app.bundleID) {
+                        liveMeetings.append(context(cached.context, runningApps: browserApps))
+                    }
                 }
             }
         }
 
         // Refresh passes return fresh probe results unless the active-tab
-        // fallback is inconclusive. Follow-up throttled skips may reuse the
-        // TTL-bound cache only until a fresh active-tab result resolves that
-        // inconclusive state.
+        // fallback is inconclusive or throttled while the browser holds the
+        // mic/camera (when a background-tab call may still be live). Follow-up
+        // throttled skips without an active mic/camera scan reuse the TTL-bound
+        // cache only until a fresh active-tab result resolves an inconclusive state.
         return liveMeetings
     }
 
     private func probeFocusedMeetingURL(
         for app: RunningAppSnapshot,
+        scansAllTabs: Bool,
         shouldAttemptActiveTabFallback: (String) -> Bool
     ) async -> BrowserMeetingURLProbeResult {
         var observedFocusedNonMeetingDocumentURL = false
@@ -116,7 +142,9 @@ final class BrowserMeetingActivityCollector {
             }
         }
 
+        let axStartedAt = Date()
         let documentURLProbe = documentURLProbeProvider?(app) ?? axDocumentURLProbe(for: app)
+        let axMilliseconds = Int(Date().timeIntervalSince(axStartedAt) * 1_000)
         switch documentURLProbe {
         case .meeting(let normalized, let isFocused):
             return .meeting(normalized, isFocused: app.isActive && isFocused)
@@ -132,40 +160,90 @@ final class BrowserMeetingActivityCollector {
         let hasActiveTabOverride = activeTabURLProviderOverride != nil || activeTabProbeResultProvider != nil
         let supportsScriptingBridge = Self.browserSupportsScriptingBridgeActiveTab(app.bundleID)
         guard hasActiveTabOverride || (activeTabFallbackEnabled && supportsScriptingBridge) else {
-            // Gecko browsers (Zen, Firefox) do not expose a ScriptingBridge tab
-            // dictionary, so their URLs come only from Accessibility.
-            return observedAnyNonMeetingDocumentURL ? .noMeeting : .skipped
-        }
-        guard shouldAttemptActiveTabFallback(app.bundleID) else {
+            if !hasActiveTabOverride && !supportsScriptingBridge {
+                if scansAllTabs {
+                    // Gecko browsers (Zen, Firefox) do not expose background tabs over
+                    // ScriptingBridge, so keep the cached room while the browser still holds
+                    // mic or camera.
+                    return .throttledWhileScanningAllTabs(focusedIsNonMeeting: observedFocusedNonMeetingDocumentURL)
+                }
+                return observedAnyNonMeetingDocumentURL ? .noMeeting : .skipped
+            }
             return observedFocusedNonMeetingDocumentURL ? .noMeeting : .skipped
         }
+        guard shouldAttemptActiveTabFallback(app.bundleID) else {
+            if scansAllTabs {
+                return .throttledWhileScanningAllTabs(focusedIsNonMeeting: observedFocusedNonMeetingDocumentURL)
+            }
+            return observedFocusedNonMeetingDocumentURL ? .noMeeting : .skipped
+        }
+        let tabStartedAt = Date()
         let activeTabResult = await activeTabURL(for: app)
+        let tabMilliseconds = Int(Date().timeIntervalSince(tabStartedAt) * 1_000)
+        if axMilliseconds + tabMilliseconds > Self.slowProbeThresholdMilliseconds {
+            // The result's case only: an unrelated tab's URL can carry tokens or private search text.
+            fputs("[meeting-monitor] browser_probe_slow app=\(app.bundleID) ax_ms=\(axMilliseconds) tab_ms=\(tabMilliseconds) result=\(activeTabResult.logLabel)\n", stderr)
+        }
+        logAutomationFailureOnce(activeTabResult, for: app)
         switch activeTabResult {
+        case .timedOut:
+            // An ordinary focused page rules out a call only when background tabs are not
+            // searched; otherwise the timeout skipped the scan that could have found it.
+            return observedFocusedNonMeetingDocumentURL && !scansAllTabs ? .noMeeting : .inconclusive
+        case .failed, .exception:
+            return .noMeeting
+        case .noURL:
+            // A front tab with no URL (a Start Page, say) says nothing about the other tabs.
+            return await backgroundTabProbe(for: app, scansAllTabs: scansAllTabs)
+        case .url(let url):
+            guard let normalized = MeetingURLNormalizer.normalize(url) else {
+                // The browser holds the mic or camera but the front tab is something else: the
+                // call is in a background tab or another window.
+                return await backgroundTabProbe(for: app, scansAllTabs: scansAllTabs)
+            }
+            return .meeting(normalized, isFocused: app.isActive)
+        }
+    }
+
+    private func logAutomationFailureOnce(_ result: BrowserActiveTabProbeResult, for app: RunningAppSnapshot) {
+        switch result {
         case .failed(let code):
-            let key = "\(app.bundleID):\(code)"
-            if loggedAutomationFailures.insert(key).inserted {
-                Self.logger.notice("Browser active-tab lookup failed for \(app.bundleID, privacy: .public), error code \(code, privacy: .public)")
-            }
+            guard loggedAutomationFailures.insert("\(app.bundleID):\(code)").inserted else { return }
+            Self.logger.notice("Browser active-tab lookup failed for \(app.bundleID, privacy: .public), error code \(code, privacy: .public)")
         case .exception(let name, let reason):
-            let key = "\(app.bundleID):exception:\(name)"
-            if loggedAutomationFailures.insert(key).inserted {
-                Self.logger.notice(
-                    "Browser active-tab lookup raised Objective-C exception for \(app.bundleID, privacy: .public): \(name, privacy: .public) (\(reason, privacy: .public))"
-                )
-            }
+            guard loggedAutomationFailures.insert("\(app.bundleID):exception:\(name)").inserted else { return }
+            Self.logger.notice(
+                "Browser active-tab lookup raised Objective-C exception for \(app.bundleID, privacy: .public): \(name, privacy: .public) (\(reason, privacy: .public))"
+            )
         case .url, .noURL, .timedOut:
             break
         }
-        guard case .url(let url) = activeTabResult else {
-            if case .timedOut = activeTabResult {
-                return observedFocusedNonMeetingDocumentURL ? .noMeeting : .inconclusive
-            }
+    }
+
+    private func backgroundTabProbe(for app: RunningAppSnapshot, scansAllTabs: Bool) async -> BrowserMeetingURLProbeResult {
+        guard scansAllTabs else { return .noMeeting }
+        switch await meetingURLInAnyTab(for: app) {
+        case .found(let background):
+            return .meeting(background, isFocused: false, isFromBackgroundTabScan: true)
+        case .noCall:
             return .noMeeting
+        case .timedOut:
+            // The front tab is already known not to be a call, so that says nothing about
+            // the background tabs the scan did not finish reading.
+            return .inconclusive
         }
-        guard let normalized = MeetingURLNormalizer.normalize(url) else {
-            return .noMeeting
+    }
+
+    private func meetingURLInAnyTab(for app: RunningAppSnapshot) async -> BackgroundTabScanResult {
+        let scanned: [String]?
+        if let allTabURLsProvider {
+            scanned = allTabURLsProvider(app)
+        } else {
+            scanned = await Self.allTabURLsViaScriptingBridge(for: app, deadline: Self.allTabsDeadline)
         }
-        return .meeting(normalized, isFocused: app.isActive)
+        guard let urls = scanned else { return .timedOut }
+        guard let room = urls.lazy.compactMap({ MeetingURLNormalizer.normalizeRoom($0) }).first else { return .noCall }
+        return .found(room)
     }
 
     private func pruneCache(runningBrowserIDs: Set<String>, now: Date) {
@@ -183,7 +261,8 @@ final class BrowserMeetingActivityCollector {
 
     private func context(
         _ cached: BrowserMeetingContext,
-        runningApps: [RunningAppSnapshot]
+        runningApps: [RunningAppSnapshot],
+        forceUnfocused: Bool = false
     ) -> BrowserMeetingContext {
         let app = runningApps.first { $0.bundleID == cached.bundleID }
         return BrowserMeetingContext(
@@ -193,7 +272,7 @@ final class BrowserMeetingActivityCollector {
             url: cached.url,
             normalizedID: cached.normalizedID,
             platform: cached.platform,
-            isFocused: cached.isFocused && (app?.isActive ?? false)
+            isFocused: !forceUnfocused && cached.isFocused && (app?.isActive ?? false)
         )
     }
 
@@ -310,13 +389,16 @@ final class BrowserMeetingActivityCollector {
         return await Self.activeTabURLViaScriptingBridge(for: app, deadline: Self.activeTabFallbackDeadline)
     }
 
+    private static let slowProbeThresholdMilliseconds = 1_000
     /// Each Accessibility call to a browser may block this long. An unresponsive browser (Arc's
     /// tree is large) otherwise holds every evaluation for seconds, and a prompt or a call-end
     /// waits on the evaluation.
     private static let axMessagingTimeout: Float = 0.4
     private static let axWebAreaProbeDeadline: TimeInterval = 0.6
     private static let activeTabFallbackDeadline: TimeInterval = 1.8
+    private static let allTabsDeadline: TimeInterval = 3
     private static let appleEventTicksPerSecond = 60
+    private static let allTabsTimeoutTicks = Int((allTabsDeadline * Double(appleEventTicksPerSecond)).rounded(.up)) + 12
     private static let scriptingBridgeTimeoutSlackTicks = 12
     private static let scriptingBridgeTimeoutTicks = Int(
         (activeTabFallbackDeadline * Double(appleEventTicksPerSecond)).rounded(.up)
@@ -324,39 +406,63 @@ final class BrowserMeetingActivityCollector {
 
     private static func activeTabURLViaScriptingBridge(
         for app: RunningAppSnapshot,
-        deadline: TimeInterval
+        deadline: TimeInterval,
+        runner: BrowserScriptingBridgeProbeRunner = .shared
     ) async -> BrowserActiveTabProbeResult {
-        await withCheckedContinuation { continuation in
-            let completion = BrowserActiveTabProbeCompletion(continuation)
-            DispatchQueue.global(qos: .utility).async {
-                completion.resume(Self.activeTabURLViaScriptingBridgeSync(for: app))
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + deadline) {
-                completion.resume(.timedOut)
-            }
+        await runner.run(
+            bundleID: app.bundleID,
+            deadline: deadline,
+            timedOutValue: .timedOut
+        ) {
+            Self.activeTabURLViaScriptingBridgeSync(for: app)
         }
     }
 
-    private static func activeTabURLViaScriptingBridgeSync(for app: RunningAppSnapshot) -> BrowserActiveTabProbeResult {
-        // Target the existing process by PID inside an Objective-C @try/@catch
-        // boundary. Bundle-id targets can relaunch a quit browser, and unguarded
-        // KVC on SBObject can raise NSUndefinedKeyException (which Swift cannot
-        // catch and aborts the process).
-        guard browserSupportsScriptingBridgeActiveTab(app.bundleID) else {
-            return .noURL
+    /// Every tab URL in every window. The browser's "front window" is not always the one the user
+    /// is looking at, and a call can sit in a background tab.
+    /// `nil` means the deadline passed before the browser answered.
+    private static func allTabURLsViaScriptingBridge(
+        for app: RunningAppSnapshot,
+        deadline: TimeInterval,
+        runner: BrowserScriptingBridgeProbeRunner = .shared
+    ) async -> [String]? {
+        await runner.run(
+            bundleID: app.bundleID,
+            deadline: deadline,
+            timedOutValue: nil
+        ) {
+            Self.allTabURLsViaScriptingBridgeSync(for: app)
         }
+    }
 
+    private static func allTabURLsViaScriptingBridgeSync(for app: RunningAppSnapshot) -> [String] {
         let errorDelegate = BrowserScriptingBridgeErrorDelegate()
+        guard let browser = scriptingBridgeBrowser(for: app, timeoutTicks: allTabsTimeoutTicks, errorDelegate: errorDelegate),
+              let windows = browser.value(forKey: "windows") as? SBElementArray else {
+            return []
+        }
+        var urls: [String] = []
+        for case let window as NSObject in windows {
+            // One Apple Event per window returns every tab's URL.
+            guard let tabs = window.value(forKey: "tabs") as? SBElementArray,
+                  let tabURLs = tabs.value(forKey: "URL") as? [String] else { continue }
+            urls.append(contentsOf: tabURLs)
+        }
+        return urls
+    }
+
+    private static func activeTabURLViaScriptingBridgeSync(for app: RunningAppSnapshot) -> BrowserActiveTabProbeResult {
         // SBApplication.timeout is in Apple Event ticks (1/60 s). Keep the
         // ScriptingBridge timeout slightly above the 1.8 s outer deadline so
         // the async fallback reports .timedOut before a stalled Apple Event
         // can return nil and clear cache state.
-        let result = MuesliScriptingBridgeReadActiveTabURLForPID(
-            app.processIdentifier,
-            scriptingBridgeTabKey(for: app.bundleID),
-            Self.scriptingBridgeTimeoutTicks,
-            errorDelegate
-        )
+        let errorDelegate = BrowserScriptingBridgeErrorDelegate()
+        guard let browser = scriptingBridgeBrowser(for: app, timeoutTicks: Self.scriptingBridgeTimeoutTicks, errorDelegate: errorDelegate) else {
+            return .noURL
+        }
+        // Read through an Objective-C @try/@catch boundary: unguarded KVC on SBObject can
+        // raise NSUndefinedKeyException, which Swift cannot catch and aborts the process.
+        let result = MuesliScriptingBridgeReadActiveTabURLFromObject(browser, scriptingBridgeTabKey(for: app.bundleID))
         return mapScriptingBridgeResult(result, errorCode: errorDelegate.errorCode)
     }
 
@@ -392,6 +498,37 @@ final class BrowserMeetingActivityCollector {
             )
         }
         return errorCode.map(BrowserActiveTabProbeResult.failed) ?? .noURL
+    }
+
+    /// The running browser as a scripting target, or nil when it cannot be asked yet.
+    private static func scriptingBridgeBrowser(
+        for app: RunningAppSnapshot,
+        timeoutTicks: Int,
+        errorDelegate: BrowserScriptingBridgeErrorDelegate
+    ) -> SBApplication? {
+        // Target the existing process by PID. Bundle-id targets can relaunch a
+        // browser after the user quits it, which passive detection must avoid.
+        guard browserSupportsScriptingBridgeActiveTab(app.bundleID),
+              let browser = SBApplication(processIdentifier: app.processIdentifier),
+              browser.isRunning else {
+            return nil
+        }
+
+        // Without consent every event fails, and an event that waits on the dialog times out
+        // before anyone can answer it. Ask once with no deadline and skip the lookup until then.
+        switch BrowserAutomationPermission.state(bundleID: app.bundleID) {
+        case .granted, .unavailable:
+            break
+        case .undetermined:
+            BrowserAutomationPermission.requestOnce(bundleID: app.bundleID)
+            return nil
+        case .denied:
+            return nil
+        }
+
+        browser.delegate = errorDelegate
+        browser.timeout = timeoutTicks
+        return browser
     }
 
     // Keep aligned with MeetingCandidateResolver.browserApps in
@@ -499,9 +636,10 @@ enum BrowserAccessibilityURLReader {
 }
 
 private enum BrowserMeetingURLProbeResult {
-    case meeting(NormalizedMeetingURL, isFocused: Bool)
+    case meeting(NormalizedMeetingURL, isFocused: Bool, isFromBackgroundTabScan: Bool = false)
     case noMeeting
     case inconclusive
+    case throttledWhileScanningAllTabs(focusedIsNonMeeting: Bool)
     case skipped
 }
 
@@ -517,11 +655,30 @@ enum BrowserActiveTabProbeResult: Equatable {
     case timedOut
     case failed(Int)
     case exception(name: String, reason: String)
+
+    /// The case name without the URL, safe to write to a log.
+    var logLabel: String {
+        switch self {
+        case .url: "url"
+        case .noURL: "noURL"
+        case .timedOut: "timedOut"
+        case .failed: "failed"
+        case .exception: "exception"
+        }
+    }
+}
+
+/// A slow scan is not proof that no call exists, so a timeout stays apart from an empty result.
+enum BackgroundTabScanResult: Equatable {
+    case found(NormalizedMeetingURL)
+    case noCall
+    case timedOut
 }
 
 private struct CachedBrowserMeeting {
     let context: BrowserMeetingContext
     let observedAt: Date
+    let isFromBackgroundTabScan: Bool
 }
 
 private final class BrowserScriptingBridgeErrorDelegate: NSObject, SBApplicationDelegate {
@@ -532,20 +689,90 @@ private final class BrowserScriptingBridgeErrorDelegate: NSObject, SBApplication
     }
 }
 
-private final class BrowserActiveTabProbeCompletion: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<BrowserActiveTabProbeResult, Never>?
+/// Runs blocking ScriptingBridge / Automation probes with a per-bundleID single-flight gate.
+///
+/// `AEDeterminePermissionToAutomateTarget` and ScriptingBridge Apple Events are synchronous IPCs
+/// that can block indefinitely when a browser or `appleeventsd` stalls. Without a single-flight
+/// gate, each timed-out poll leaks another GCD worker thread until libdispatch hits its process
+/// thread soft limit and starves unrelated work across the app.
+final class BrowserScriptingBridgeProbeRunner: @unchecked Sendable {
+    static let shared = BrowserScriptingBridgeProbeRunner()
 
-    init(_ continuation: CheckedContinuation<BrowserActiveTabProbeResult, Never>) {
+    private let lock = NSLock()
+    private var inFlightBundleIDs: Set<String> = []
+    private var loggedWedgedBundleIDs: Set<String> = []
+    private var queuesByBundleID: [String: DispatchQueue] = [:]
+    private let timerQueue = DispatchQueue(label: "com.muesli.browser-probe.timer", qos: .utility)
+
+    func run<T: Sendable>(
+        bundleID: String,
+        deadline: TimeInterval,
+        timedOutValue: T,
+        operation: @escaping @Sendable () -> T
+    ) async -> T {
+        let (workerQueue, shouldLogWedged): (DispatchQueue?, Bool) = lock.withLock {
+            if inFlightBundleIDs.contains(bundleID) {
+                let firstNotice = loggedWedgedBundleIDs.insert(bundleID).inserted
+                return (nil, firstNotice)
+            }
+            inFlightBundleIDs.insert(bundleID)
+            let queue = queuesByBundleID[bundleID] ?? {
+                let created = DispatchQueue(
+                    label: "com.muesli.browser-probe.\(bundleID)",
+                    qos: .utility
+                )
+                queuesByBundleID[bundleID] = created
+                return created
+            }()
+            return (queue, false)
+        }
+
+        guard let workerQueue else {
+            if shouldLogWedged {
+                fputs("[meeting-monitor] browser_probe_wedged app=\(bundleID) action=skip_while_inflight\n", stderr)
+            }
+            return timedOutValue
+        }
+
+        return await withCheckedContinuation { continuation in
+            let completion = BrowserProbeCompletion(continuation)
+            let timeoutItem = DispatchWorkItem {
+                completion.resume(timedOutValue)
+            }
+            timerQueue.asyncAfter(deadline: .now() + deadline, execute: timeoutItem)
+            workerQueue.async { [self] in
+                defer {
+                    timeoutItem.cancel()
+                    self.lock.withLock {
+                        self.inFlightBundleIDs.remove(bundleID)
+                        self.loggedWedgedBundleIDs.remove(bundleID)
+                    }
+                }
+                let result = operation()
+                completion.resume(result)
+            }
+        }
+    }
+
+    func isInFlight(bundleID: String) -> Bool {
+        lock.withLock { inFlightBundleIDs.contains(bundleID) }
+    }
+}
+
+private final class BrowserProbeCompletion<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
         self.continuation = continuation
     }
 
-    func resume(_ value: BrowserActiveTabProbeResult) {
-        lock.lock()
-        let continuation = continuation
-        self.continuation = nil
-        lock.unlock()
-
+    func resume(_ value: Value) {
+        let continuation = lock.withLock {
+            let current = self.continuation
+            self.continuation = nil
+            return current
+        }
         continuation?.resume(returning: value)
     }
 }

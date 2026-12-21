@@ -71,6 +71,8 @@ struct ResponsiveHorizontalLayout<Wide: View, Compact: View>: View {
 // reference and never reads liveMeetingTranscript in its own body.
 private struct LiveTranscriptSection: View {
     let appState: AppState
+    let controller: MuesliController
+    let meetingID: Int64
     let transcriptPrefix: String
 
     var body: some View {
@@ -80,8 +82,33 @@ private struct LiveTranscriptSection: View {
                 new: appState.liveMeetingTranscript
             ),
             partialYou: appState.liveMeetingPartialYou,
-            partialOthers: appState.liveMeetingPartialOthers
+            partialOthers: appState.liveMeetingPartialOthers,
+            priorTranscript: transcriptPrefix,
+            speakerStore: appState.liveMeetingSpeakerStore,
+            diarizationStatus: appState.liveDiarizationStatus,
+            speakerProfiles: appState.liveSpeakerProfiles,
+            meetingParticipants: appState.liveMeetingParticipants,
+            onEnableLiveLabels: { controller.enableLiveSpeakerLabelsQuickAction() },
+            onSelectSpeaker: { clusterID, turnID, selection in
+                controller.applyLiveSpeakerSelection(clusterID: clusterID, turnID: turnID, selection: selection)
+            },
+            onRenameSpeakerEntry: { entryID, selection in
+                controller.renameLiveSpeaker(entryID: entryID, selection: selection)
+            },
+            onRemoveParticipant: { entryID, participantIdentifier in
+                controller.removeLiveParticipant(
+                    meetingID: meetingID,
+                    entryID: entryID,
+                    participantIdentifier: participantIdentifier
+                )
+            },
+            onSearchPeople: { query in
+                (try? await controller.globalSearchWorker.people(matching: query)) ?? []
+            }
         )
+        .task(id: meetingID) {
+            controller.refreshLiveSpeakerDirectory(meetingID: meetingID)
+        }
     }
 }
 
@@ -92,6 +119,7 @@ struct MeetingDetailView: View {
     let onBack: (() -> Void)?
     let backLabel: String
     @Environment(\.usesCompactQuickNotes) private var usesCompactQuickNotes
+    @State private var recordingPinned = false
     @State private var showRecordingDetails = false
     @State private var hasNotesSelection = false
     private var isInProgress: Bool { meeting?.status == .recording || meeting?.status == .processing }
@@ -192,19 +220,24 @@ struct MeetingDetailView: View {
                         .clipped()
                 }
                 .background(MuesliTheme.backgroundBase)
+                .modifier(MeetingSpeakerColorScope(meetingID: meeting.id, controller: controller, appState: appState))
                 .onAppear {
+                    selectLiveTabIfRecordingStarted(meeting)
                     threadContext = controller.meetingThreadContext(for: meeting.id)
                     if controller.canUseSummaryProvider(.openRouter) {
                         controller.loadOpenRouterModels(.text)
                     }
                 }
                 .onChange(of: meeting.id) { _, _ in
+                    selectLiveTabIfRecordingStarted(meeting)
                     syncLocalState(with: meeting)
                 }
                 .onChange(of: meeting.status) { _, _ in
+                    selectLiveTabIfRecordingStarted(meeting)
                     syncLocalState(with: meeting)
                 }
                 .onChange(of: appState.meetingNotesFocusRequest) { _, _ in
+                    appState.liveTabAutoSelect.noteUserPick(meetingID: meeting.id)
                     recordingMode = .notes
                 }
                 .onChange(of: meeting.manualNotes) { _, _ in
@@ -454,6 +487,7 @@ struct MeetingDetailView: View {
                     } else {
                         MeetingParticipantsView(meetingID: meeting.id, controller: controller)
                             .frame(maxWidth: 150)
+                        MeetingSpeakersView(meetingID: meeting.id, controller: controller)
                     }
                     Spacer(minLength: 0)
                     detailModePicker(for: meeting)
@@ -661,6 +695,7 @@ struct MeetingDetailView: View {
                 meetingID: meeting.id,
                 controller: controller
             )
+            MeetingSpeakersView(meetingID: meeting.id, controller: controller)
         }
     }
 
@@ -764,7 +799,12 @@ struct MeetingDetailView: View {
                     .allowsHitTesting(recordingMode == .notes)
                     .accessibilityHidden(recordingMode != .notes)
 
-                    LiveTranscriptSection(appState: appState, transcriptPrefix: meeting.rawTranscript)
+                    LiveTranscriptSection(
+                        appState: appState,
+                        controller: controller,
+                        meetingID: meeting.id,
+                        transcriptPrefix: meeting.rawTranscript
+                    )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(recordingMode == .live ? 1 : 0)
                         .allowsHitTesting(recordingMode == .live)
@@ -873,6 +913,9 @@ struct MeetingDetailView: View {
                         transcript: meeting.rawTranscript,
                         controller: controller,
                         highlightedRange: sourceTarget.flatMap { $0.showsTranscript ? $0.locate(in: meeting.rawTranscript) : nil },
+                        recordingPath: meeting.savedRecordingPath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil },
+                        meetingStartTime: meeting.startTime,
+                        recordingDuration: meeting.durationSeconds,
                         onTranscriptUpdated: { updatedTranscript in
                             editableTranscript = updatedTranscript
                         }
@@ -914,10 +957,20 @@ struct MeetingDetailView: View {
         return target
     }
 
+    private func selectLiveTabIfRecordingStarted(_ meeting: MeetingRecord) {
+        let isRecording = meeting.status == .recording && showsManualNotesEditor(for: meeting)
+        if appState.liveTabAutoSelect.shouldSelectLive(meetingID: meeting.id, isRecording: isRecording) {
+            recordingMode = .live
+        }
+    }
+
     private var recordingModePicker: some View {
         HStack(spacing: 24) {
             ForEach([RecordingContentMode.notes, .live], id: \.self) { mode in
-                Button { recordingMode = mode } label: {
+                Button {
+                    if let id = meeting?.id { appState.liveTabAutoSelect.noteUserPick(meetingID: id) }
+                    recordingMode = mode
+                } label: {
                     Text(mode == .notes ? "Notes" : "Live")
                         .foregroundStyle(recordingMode == mode ? MuesliTheme.textPrimary : MuesliTheme.textSecondary)
                         .padding(.vertical, 8)
@@ -953,12 +1006,36 @@ struct MeetingDetailView: View {
             && !appState.isMeetingRecording
     }
 
+    /// A lock that shows whether the meeting is private and toggles the meeting's own flag.
+    /// A meeting that is private only through its folder cannot be unlocked from here.
+    @ViewBuilder
+    private func privateToggle(for meeting: MeetingRecord) -> some View {
+        let isPrivate = appState.privateMeetingIDs.contains(meeting.id)
+        let isDirect = appState.directlyPrivateMeetingIDs.contains(meeting.id)
+        let inheritedOnly = isPrivate && !isDirect
+        Button {
+            controller.setMeetingPrivate(id: meeting.id, isPrivate: !isDirect)
+        } label: {
+            Image(systemName: isPrivate ? "lock.fill" : "lock.open")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isPrivate ? MuesliTheme.accent : MuesliTheme.textSecondary)
+        }
+        .buttonStyle(.plain)
+        .disabled(inheritedOnly)
+        .help(inheritedOnly
+            ? "Private because its folder is private. Remove the mark from the folder to change this."
+            : (isPrivate ? "Private meeting. Click to remove the mark." : "Mark this meeting private"))
+        .accessibilityLabel(isPrivate ? "Private meeting" : "Mark meeting private")
+        .accessibilityIdentifier("meeting.private.toggle")
+    }
+
     @ViewBuilder
     private func compactHeaderActions(for meeting: MeetingRecord, appliedTemplate: MeetingTemplateSnapshot) -> some View {
         HStack(spacing: MuesliTheme.spacing8) {
             pipelineStatusChips(for: meeting)
             recordingRecoveryHeaderAction(for: meeting)
             resumeChooserIfAvailable(for: meeting)
+            privateToggle(for: meeting)
             exportMenu(for: meeting)
 
             if isEditingNotes || isEditingTranscript {
@@ -1034,6 +1111,8 @@ struct MeetingDetailView: View {
                 syncPendingTemplateSelectionIfNeeded(
                     for: controller.meeting(id: meeting.id) ?? meeting
                 )
+                // A summary cancelled by Resume is not an error.
+                guard !(error is CancellationError) else { return }
                 summaryErrorMessage = error.localizedDescription
             }
         }
@@ -1339,23 +1418,26 @@ struct MeetingDetailView: View {
     }
 
     private func recordingContextRow(for meeting: MeetingRecord) -> some View {
-        HStack(spacing: 16) {
+        WrappingHStack(spacing: MuesliTheme.spacing12, lineSpacing: MuesliTheme.spacing8) {
             recordingTemplatePicker(for: meeting)
+            MeetingParticipantsView(meetingID: meeting.id, controller: controller)
+                .frame(maxWidth: 200)
             Button { showRecordingDetails.toggle() } label: {
                 HStack(spacing: 5) {
                     Text("Details")
+                        .font(MuesliTheme.caption())
                     Image(systemName: "chevron.down").font(.system(size: 9))
                 }
                 .foregroundStyle(MuesliTheme.textSecondary)
-                .padding(.horizontal, 6)
-                .frame(minHeight: 28)
+                .padding(.horizontal, 8)
+                .frame(minHeight: MeetingHeaderLayout.contextControlHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.muesli(.quiet))
+            .fixedSize()
             .popover(isPresented: $showRecordingDetails) {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
                     folderPill(for: meeting)
-                    MeetingParticipantsView(meetingID: meeting.id, controller: controller)
                     if meeting.status == .recording, controller.visualMemory.recordingMeetingID != meeting.id {
                         Divider()
                         Button {
@@ -1368,11 +1450,11 @@ struct MeetingDetailView: View {
                                   || appState.isMeetingRecordingPaused || isPreparingThisMeeting(meeting))
                     }
                 }
-                .padding(20)
-                .frame(width: 280)
+                .padding(MuesliTheme.spacing16)
+                .frame(width: 240)
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -1573,23 +1655,31 @@ struct MeetingDetailView: View {
                 statusChip(for: meeting)
                 deleteButton
             }
+        } else if meeting.status == .processing {
+            HStack(spacing: MuesliTheme.spacing8) {
+                statusChip(for: meeting)
+                resumeChooserIfAvailable(for: meeting)
+            }
         } else {
             statusChip(for: meeting)
         }
     }
 
-    /// The resume control only makes sense on a finished meeting when no other
-    /// recording/editing workflow is active.
+    /// Resume stays on screen for a finished or finalizing meeting (including while it is being
+    /// summarized). The controller hides it only while a recording is active or starting, and the
+    /// control is disabled, with a tooltip saying why, while re-transcription or editing blocks it.
     @ViewBuilder
     private func resumeChooserIfAvailable(for meeting: MeetingRecord) -> some View {
-        if controller.canResumeFinishedMeeting(meeting),
-           !appState.isMeetingRecording,
-           !appState.isMeetingStarting,
-           !isEditingNotes,
-           !isEditingTranscript,
-           !isSummarizing,
-           !isRetranscribing {
-            resumeRecordingButton(for: meeting)
+        switch controller.resumeAvailability(for: meeting) {
+        case .hidden:
+            EmptyView()
+        case .disabled(let reason):
+            resumeRecordingButton(for: meeting, disabledReason: reason)
+        case .enabled:
+            let editingReason = (isEditingNotes || isEditingTranscript)
+                ? "Finish editing before resuming this meeting."
+                : nil
+            resumeRecordingButton(for: meeting, disabledReason: editingReason)
         }
     }
 
@@ -1715,6 +1805,14 @@ struct MeetingDetailView: View {
                     }
                 }
 
+                if meeting.savedRecordingPath != nil {
+                    Button {
+                        setRecordingPinned(!recordingPinned, meetingID: meeting.id)
+                    } label: {
+                        Label(recordingPinned ? "Allow Pruning" : "Keep Recording", systemImage: recordingPinned ? "pin.slash" : "pin")
+                    }
+                }
+
                 if controller.canDeleteMeeting(meeting) {
                     Button(role: .destructive) {
                         showDeleteConfirmation = true
@@ -1738,6 +1836,24 @@ struct MeetingDetailView: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("More actions")
+        .overlay(alignment: .topTrailing) {
+            if recordingPinned {
+                Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(MuesliTheme.textSecondary).allowsHitTesting(false)
+            }
+        }
+        .task(id: meeting.id) {
+            let service = controller.recordingRetentionService
+            let id = meeting.id
+            recordingPinned = await Task.detached { (try? service.isPinned(meetingID: id)) ?? false }.value
+        }
+    }
+
+    private func setRecordingPinned(_ pinned: Bool, meetingID: Int64) {
+        let service = controller.recordingRetentionService
+        Task {
+            let saved = await Task.detached { (try? service.setPinned(pinned, meetingID: meetingID)) != nil }.value
+            if saved { recordingPinned = pinned }
+        }
     }
 
     private func templateMenuItem(title: String, systemImage: String, isSelected: Bool) -> some View {
@@ -1822,7 +1938,7 @@ struct MeetingDetailView: View {
     /// (Not `Menu(primaryAction:)` — with a plain custom label on macOS the
     /// chevron segment doesn't render, leaving the menu unreachable.)
     @ViewBuilder
-    private func resumeRecordingButton(for meeting: MeetingRecord) -> some View {
+    private func resumeRecordingButton(for meeting: MeetingRecord, disabledReason: String? = nil) -> some View {
         HStack(spacing: 1) {
             Button {
                 controller.resumeFinishedMeeting(meetingID: meeting.id)
@@ -1839,7 +1955,7 @@ struct MeetingDetailView: View {
                 .background(MuesliTheme.accent)
             }
             .buttonStyle(.plain)
-            .help("Resume recording")
+            .help(disabledReason ?? "Resume recording")
 
             Menu {
                 Button {
@@ -1852,6 +1968,7 @@ struct MeetingDetailView: View {
                 } label: {
                     Label("Start a follow-up", systemImage: "arrow.turn.down.right")
                 }
+                .disabled(!controller.canStartFollowUpMeeting(meeting))
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
@@ -1863,9 +1980,11 @@ struct MeetingDetailView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize(horizontal: true, vertical: false)
-            .help("Resume recording, or start a follow-up meeting")
+            .help(disabledReason ?? "Resume recording, or start a follow-up meeting")
             .accessibilityLabel("More resume options")
         }
+        .disabled(disabledReason != nil)
+        .opacity(disabledReason == nil ? 1 : 0.5)
         .fixedSize()
         .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
         .overlay(
@@ -2572,6 +2691,7 @@ struct MeetingDetailView: View {
                     syncLocalState(with: refreshed)
                 }
             case .failure(let error):
+                guard !(error is CancellationError) else { return }
                 summaryErrorMessage = error.localizedDescription
             }
         }
@@ -2896,11 +3016,13 @@ struct TranscriptChatMessage: Identifiable, Equatable {
             let remainderStart = rawLine.index(after: timestampEnd)
             let remainder = rawLine[remainderStart...]
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            let followsTimestampWithSpace = rawLine[remainderStart...].first?.isWhitespace == true
+            let named = followsTimestampWithSpace ? splitPersonNameAndText(remainder) : nil
             return TranscriptChatMessage(
                 id: id,
                 timestamp: timestamp.isEmpty ? nil : timestamp,
-                speaker: nil,
-                text: remainder.isEmpty ? trimmedLine : remainder
+                speaker: named?.speaker,
+                text: named?.text ?? (remainder.isEmpty ? trimmedLine : remainder)
             )
         }
 
@@ -2910,6 +3032,22 @@ struct TranscriptChatMessage: Identifiable, Equatable {
             speaker: nil,
             text: trimmedLine
         )
+    }
+
+    private static func splitPersonNameAndText(_ text: String) -> (speaker: String, text: String)? {
+        guard let separator = text.firstIndex(of: ":") else { return nil }
+        let candidate = text[..<separator].trimmingCharacters(in: .whitespacesAndNewlines)
+        let bodyStart = text.index(after: separator)
+        guard isPersonName(candidate), bodyStart == text.endIndex || text[bodyStart].isWhitespace else { return nil }
+        let body = text[bodyStart...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return (candidate, body.isEmpty ? text : body)
+    }
+
+    /// A name given to a speaker in the Speakers popover, which accepts any text without a colon or
+    /// newline. Only trusted after a timestamp, where the app always writes a label, so a plain
+    /// "Note: ..." line is never taken for a speaker.
+    static func isPersonName(_ label: String) -> Bool {
+        !label.isEmpty && label.count <= 64
     }
 
     static func isBuiltInSpeakerLabel(_ candidate: String) -> Bool {
@@ -3239,6 +3377,9 @@ private struct MeetingTranscriptView: View {
     let transcript: String
     let controller: MuesliController
     var highlightedRange: NSRange? = nil
+    var recordingPath: String? = nil
+    var meetingStartTime = ""
+    var recordingDuration: TimeInterval = 0
     var onTranscriptUpdated: ((String) -> Void)? = nil
 
     @State private var displayedTranscript: String
@@ -3249,21 +3390,68 @@ private struct MeetingTranscriptView: View {
     @State private var mutationToken = UUID()
     @State private var isMutatingSpeaker = false
     @State private var speakerMutationError: String?
+    @State private var speakerDirectory: LiveSpeakerDirectorySnapshot? = nil
+    @State private var speakerAssignmentError: String? = nil
 
     init(
         meetingID: Int64,
         transcript: String,
         controller: MuesliController,
         highlightedRange: NSRange? = nil,
+        recordingPath: String? = nil,
+        meetingStartTime: String = "",
+        recordingDuration: TimeInterval = 0,
         onTranscriptUpdated: ((String) -> Void)? = nil
     ) {
         self.meetingID = meetingID
         self.transcript = transcript
         self.controller = controller
         self.highlightedRange = highlightedRange
+        self.recordingPath = recordingPath
+        self.meetingStartTime = meetingStartTime
+        self.recordingDuration = recordingDuration
         self.onTranscriptUpdated = onTranscriptUpdated
         _displayedTranscript = State(initialValue: transcript)
         _messages = State(initialValue: TranscriptChatMessage.messages(from: transcript))
+    }
+
+    private var playback: TranscriptPlayback? {
+        // A resumed meeting's recording holds only its latest session, so stamps from earlier sessions
+        // and the original start time cannot be placed in it.
+        let resumeMarker = MeetingResumePolicy.resumeSeparator.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard recordingPath != nil, !transcript.contains(resumeMarker) else { return nil }
+        return TranscriptPlayback(
+            firstTimestamp: messages.first(where: { $0.timestamp != nil })?.timestamp,
+            meetingStartTime: meetingStartTime,
+            duration: recordingDuration
+        )
+    }
+
+    private func playAction(for message: TranscriptChatMessage, playback: TranscriptPlayback?) -> (() -> Void)? {
+        guard let path = recordingPath, let seconds = playback?.offset(of: message.timestamp) else { return nil }
+        return {
+            NotificationCenter.default.post(name: .meetingRecordingSeekRequested, object: path, userInfo: ["seconds": seconds])
+        }
+    }
+
+    private func assignSpeaker(label: String, selection: SpeakerPickerSelection) {
+        Task {
+            do {
+                try await controller.assignPostCallSpeaker(meetingID: meetingID, label: label, selection: selection)
+            } catch {
+                speakerAssignmentError = error.localizedDescription
+            }
+            await reloadSpeakerDirectory()
+        }
+    }
+
+    private var speakerAssignmentErrorBinding: Binding<Bool> {
+        Binding(get: { speakerAssignmentError != nil }, set: { if !$0 { speakerAssignmentError = nil } })
+    }
+
+    @MainActor
+    private func searchPeople(matching query: String) async -> [MeetingParticipantDraft] {
+        (try? await controller.globalSearchWorker.people(matching: query)) ?? []
     }
 
     var body: some View {
@@ -3317,10 +3505,13 @@ private struct MeetingTranscriptView: View {
                         in: displayedTranscript,
                         knownSpeakerLabels: knownLabels
                     )
+                    let playback = playback
                     ForEach(messages) { message in
-                        let speakerDescriptor = message.speaker.flatMap { speaker -> (context: SpeakerRenameContext, attribution: MeetingSpeakerAttribution?)? in
+                        // A name written by summary attribution is renamed or reverted through that
+                        // store. Every other label goes to the voice-identity speaker picker.
+                        let attributedSpeaker = message.speaker.flatMap { speaker -> (context: SpeakerRenameContext, attribution: MeetingSpeakerAttribution)? in
                             guard !message.isUser else { return nil }
-                            return MeetingSpeakerPresentation.renameContext(
+                            let descriptor = MeetingSpeakerPresentation.renameContext(
                                 for: speaker,
                                 attributions: attributions,
                                 suggestions: suggestedParticipants,
@@ -3328,23 +3519,24 @@ private struct MeetingTranscriptView: View {
                                 knownSpeakerLabels: knownLabels,
                                 requiresUntimestampedRecognition: untimestampedLabels.contains(speaker)
                             )
+                            return descriptor.attribution.map { (descriptor.context, $0) }
                         }
                         TranscriptChatBubble(
                             message: message,
-                            renameContext: speakerDescriptor?.context,
+                            renameContext: attributedSpeaker?.context,
                             isRenameDisabled: isMutatingSpeaker,
-                            onRenameSpeaker: speakerDescriptor.map { descriptor in
+                            onRenameSpeaker: attributedSpeaker.map { descriptor in
                                 { newName, personID, addToPeople in
                                     renameSpeaker(
                                         currentLabel: descriptor.context.currentLabel,
                                         newName: newName,
-                                        speakerKey: descriptor.attribution?.speakerKey,
+                                        speakerKey: descriptor.attribution.speakerKey,
                                         personID: personID,
                                         addToPeople: addToPeople
                                     )
                                 }
                             },
-                            onRejectSpeaker: speakerDescriptor.flatMap { descriptor in
+                            onRejectSpeaker: attributedSpeaker.flatMap { descriptor in
                                 guard descriptor.context.canRevertToFallback,
                                       let fallbackLabel = descriptor.context.trimmedFallbackLabel else {
                                     return nil
@@ -3353,10 +3545,14 @@ private struct MeetingTranscriptView: View {
                                     rejectSpeaker(
                                         currentLabel: descriptor.context.currentLabel,
                                         fallbackLabel: fallbackLabel,
-                                        speakerKey: descriptor.attribution?.speakerKey
+                                        speakerKey: descriptor.attribution.speakerKey
                                     )
                                 }
-                            }
+                            },
+                            onPlay: playAction(for: message, playback: playback),
+                            speakerDirectory: speakerDirectory,
+                            onAssignSpeaker: assignSpeaker,
+                            onSearchPeople: searchPeople
                         )
                         .background(message.id == highlightedMessageID ? MuesliTheme.surfaceSelected : Color.clear)
                         .id(message.id)
@@ -3383,12 +3579,20 @@ private struct MeetingTranscriptView: View {
             isMutatingSpeaker = false
             speakerMutationError = nil
             await reloadSpeakerMetadata()
+            await reloadSpeakerDirectory()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .meetingSpeakersDidChange)) { notification in
+            if let id = notification.object as? Int64, id != meetingID { return }
+            Task { await reloadSpeakerDirectory() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .meetingParticipantsDidChange)) { notification in
             if let changedMeetingID = notification.object as? Int64, changedMeetingID != meetingID {
                 return
             }
-            Task { await reloadSpeakerMetadata() }
+            Task {
+                await reloadSpeakerMetadata()
+                await reloadSpeakerDirectory()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .meetingSpeakerAttributionsDidChange)) { notification in
             let changedMeetingID = (notification.userInfo?["meetingID"] as? Int64)
@@ -3404,7 +3608,26 @@ private struct MeetingTranscriptView: View {
             isMutatingSpeaker = false
             speakerMutationError = nil
         }
+        .alert("Couldn't Name Speaker", isPresented: speakerAssignmentErrorBinding) {
+            Button("OK", role: .cancel) { speakerAssignmentError = nil }
+        } message: {
+            Text(speakerAssignmentError ?? "")
         }
+        }
+    }
+
+    private func reloadSpeakerDirectory() async {
+        async let speakersTask = (try? controller.meetingSpeakers(meetingID: meetingID)) ?? []
+        async let profilesTask = (try? controller.speakerProfiles()) ?? []
+        async let participantsTask = (try? controller.meetingParticipants(meetingID: meetingID)) ?? []
+        async let knownTask = (try? controller.globalSearchWorker.people(matching: "")) ?? []
+        let (speakers, profiles, participants, known) = await (speakersTask, profilesTask, participantsTask, knownTask)
+        speakerDirectory = LiveSpeakerDirectorySnapshot.makeForSavedMeeting(
+            speakers: speakers,
+            profiles: profiles,
+            participants: participants,
+            knownPeople: known
+        )
     }
 
     private var highlightedMessageID: Int? {
@@ -3525,13 +3748,29 @@ struct TranscriptChatBubble: View {
     var isRenameDisabled: Bool = false
     var onRenameSpeaker: ((String, String?, Bool) -> Void)? = nil
     var onRejectSpeaker: (() -> Void)? = nil
+    var onPlay: (() -> Void)? = nil
+    var speakerDirectory: LiveSpeakerDirectorySnapshot? = nil
+    var onAssignSpeaker: ((_ label: String, _ selection: SpeakerPickerSelection) -> Void)? = nil
+    var onSearchPeople: (@MainActor (String) async -> [MeetingParticipantDraft])? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.speakerColorRoster) private var speakerColors
     @State private var isHoveringSpeaker = false
     @State private var showRenamePopover = false
+    @State private var isSpeakerPickerPresented = false
 
     private var canRenameSpeaker: Bool {
         !message.isUser && message.speaker != nil && renameContext != nil && onRenameSpeaker != nil
+    }
+
+    private var editableSpeakerLabel: String? {
+        guard !message.isUser,
+              let speaker = message.speaker,
+              onAssignSpeaker != nil,
+              !SpeakerVoiceprintMatcher.reservedLabels.contains(where: { $0.caseInsensitiveCompare(speaker) == .orderedSame }) else {
+            return nil
+        }
+        return speaker
     }
 
     var body: some View {
@@ -3557,6 +3796,22 @@ struct TranscriptChatBubble: View {
                     .strokeBorder(message.isUser ? MuesliTheme.accent.opacity(0.25) : MuesliTheme.surfaceBorder, lineWidth: 1)
                     .allowsHitTesting(false)
             )
+            .overlay(alignment: .topTrailing) {
+                if let onPlay {
+                    Button(action: onPlay) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(MuesliTheme.textSecondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Play from here")
+                    .accessibilityLabel("Play recording from this message")
+                    .padding(.top, 2)
+                    .padding(.trailing, 2)
+                }
+            }
             .frame(maxWidth: 680, alignment: message.isUser ? .trailing : .leading)
 
             if !message.isUser {
@@ -3626,11 +3881,68 @@ struct TranscriptChatBubble: View {
                         .textSelection(.enabled)
                 }
             }
+            .padding(.trailing, onPlay == nil ? 0 : 24)
+        } else if let speaker = editableSpeakerLabel {
+            HStack(spacing: 6) {
+                Button {
+                    isSpeakerPickerPresented = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(speakerColors.color(for: speaker))
+                            .frame(width: 6, height: 6)
+                        Text(speaker)
+                            .font(MuesliTheme.metadata())
+                            .foregroundStyle(MuesliTheme.textSecondary)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(MuesliTheme.textTertiary)
+                            .opacity(isHoveringSpeaker || isSpeakerPickerPresented ? 1 : 0.45)
+                    }
+                    .padding(.horizontal, 5)
+                    .frame(minHeight: 22)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.muesli(.quiet))
+                .onHover { isHoveringSpeaker = $0 }
+                .help("Rename or merge \(speaker)")
+                .popover(isPresented: $isSpeakerPickerPresented, arrowEdge: .bottom) {
+                    let assignedName = SpeakerNameValidator.isReservedLabel(speaker) ? nil : speaker
+                    SpeakerPickerPopover(
+                        title: assignedName != nil ? "Rename \(speaker)" : "Name \(speaker)",
+                        currentClusterLabel: speaker,
+                        currentAssignedName: assignedName,
+                        inMeetingNames: speakerDirectory?.inMeetingNames ?? [],
+                        inMeetingPeople: speakerDirectory?.inMeetingPeople ?? [],
+                        profiles: speakerDirectory?.profiles ?? [],
+                        knownPeople: speakerDirectory?.knownPeople ?? [],
+                        activeClusterLabels: speakerDirectory?.activeClusterLabels ?? [],
+                        allowMergeClusters: true,
+                        showsScopeSwitcher: false,
+                        searchPeople: onSearchPeople,
+                        onSelect: { selection in
+                            isSpeakerPickerPresented = false
+                            onAssignSpeaker?(speaker, selection)
+                        },
+                        onDismiss: {
+                            isSpeakerPickerPresented = false
+                        }
+                    )
+                }
+
+                if let timestamp = message.timestamp {
+                    Text(timestamp)
+                        .font(MuesliTheme.metadata())
+                        .foregroundStyle(MuesliTheme.textTertiary)
+                }
+            }
+            .padding(.trailing, onPlay == nil ? 0 : 24)
         } else if let metadata = metadata {
             Text(metadata)
                 .font(MuesliTheme.metadata())
-                .foregroundStyle(MuesliTheme.textTertiary)
+                .foregroundStyle(message.isUser ? MuesliTheme.accentText : MuesliTheme.textTertiary)
                 .textSelection(.enabled)
+                .padding(.trailing, onPlay == nil ? 0 : 24)
         }
     }
 

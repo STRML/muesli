@@ -24,7 +24,8 @@ class LaneCacheTests(unittest.TestCase):
                 shutil.copy(Path(__file__).with_name(script + ".sh"), tree / "scripts")
         tools = self.home / "bin"
         tools.mkdir()
-        self.env = dict(HOME=str(self.home), PATH=str(tools) + ":" + os.environ["PATH"])
+        self.env = dict(HOME=str(self.home), PATH=str(tools) + ":" + os.environ["PATH"],
+                        MUESLI_SWIFTPM_SEED="0")
         for name, body in {
             "pkill": 'touch "$HOME/stop-attempt"',
             "launchctl": ":", "open": "exit 99", "sleep": ":", "xcodegen": ":",
@@ -34,6 +35,11 @@ class LaneCacheTests(unittest.TestCase):
             path = tools / name
             path.write_text("#!/bin/bash\n" + body + "\n")
             path.chmod(0o755)
+
+    def worktree_cache(self, tree=0):
+        root = self.trees[tree]
+        checksum = subprocess.run(["cksum"], input=str(root), text=True, capture_output=True).stdout.split()[0]
+        return self.cache / "worktrees" / f"{root.name}-{checksum}" / "dev"
 
     def invoke(self, *cmd, tree=0, status=42, **env):
         result = subprocess.run(["./scripts/" + cmd[0], *cmd[1:]], cwd=self.trees[tree],
@@ -49,7 +55,7 @@ class LaneCacheTests(unittest.TestCase):
             self.assertIn("busy", self.invoke("canary-test.sh", "--no-seed", status=1))
             self.assertFalse((self.home / "stop-attempt").exists())
         out = self.invoke("canary-test.sh", "--no-seed")
-        self.assertIn(f"--scratch-path {self.cache}/lanes/default", out)
+        self.assertIn(f"--scratch-path {self.worktree_cache()}", out)
 
     def test_cli_follows_installed_lane_even_with_cached_binaries(self):
         tree = self.trees[0]
@@ -101,18 +107,20 @@ class LaneCacheTests(unittest.TestCase):
             name = "MuesliDev" + ("" if not args else slot)
             for tree in (0, 1):
                 out = self.invoke("dev-test.sh", *args, tree=tree)
-                path = self.cache / "lanes" / slot
+                path = self.worktree_cache(tree)
                 self.assertIn(f"scratch path: {path}\n", out)
                 self.assertIn(f"-derivedDataPath {path}/xcodebuild/{name}-debug", out)
-        self.assertFalse((self.cache / "worktrees").exists())
+        self.assertFalse((self.cache / "lanes").exists())
 
     def test_warm_alias_and_overrides(self):
-        old = self.cache / "worktrees/old/dev"
+        old = self.home / "warm"
         old.mkdir(parents=True)
-        (self.cache / "lanes").mkdir()
-        (self.cache / "lanes/B").symlink_to(old)
+        (self.cache / "lanes").mkdir(parents=True)
+        (self.cache / "lanes/test").symlink_to(old)
+        out = self.invoke("local-test.sh", "--filter", "Foo")
+        self.assertIn(f"--scratch-path {old} --filter Foo", out)
         out = self.invoke("dev-test.sh", "--lane=b", "--release")
-        self.assertIn(f"-derivedDataPath {old}/xcodebuild/MuesliDevB-release", out)
+        self.assertIn(f"-derivedDataPath {self.worktree_cache()}/xcodebuild/MuesliDevB-release", out)
         out = self.invoke("dev-test.sh", MUESLI_SWIFTPM_SCRATCH_PATH=str(self.home / "custom"),
                           MUESLI_XCODEBUILD_DERIVED_DATA=str(self.home / "derived"))
         self.assertIn(f"scratch path: {self.home}/custom", out)
@@ -120,7 +128,7 @@ class LaneCacheTests(unittest.TestCase):
         out = self.invoke("build_native_app.sh", "release", MUESLI_USE_XCODE_BUILD="1")
         self.assertIn(f"-derivedDataPath {self.cache}/release/xcodebuild/Muesli-release", out)
         out = self.invoke("build_native_app.sh", "debug", MUESLI_APP_NAME="MuesliDevC")
-        self.assertIn(f"--scratch-path {self.cache}/lanes/C", out)
+        self.assertIn(f"--scratch-path {self.worktree_cache()}", out)
 
     def test_test_slots(self):
         for slot, args in (("test", []), ("test2", ["--second"])):

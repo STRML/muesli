@@ -217,13 +217,17 @@ enum AudioFileImportController {
 
         // Run speaker diarization if available
         var diarizedTranscript = rawTranscript
+        var speakerSegments: [TimedSpeakerSegment] = []
+        var speakerCentroids: [String: [Float]] = [:]
         let standardDiarizer = await transcriptionCoordinator.getDiarizerManager()
         if backend == FluidCatalogModel.lite.option || standardDiarizer?.isAvailable == true {
             progress("Identifying speakers...")
             do {
-                let speakerSegments = try await transcriptionCoordinator.diarizeRecordedAudio(at: wavURL, backend: backend) { fraction in
+                let diarizationResult = try await transcriptionCoordinator.diarizeRecordedAudioWithCentroids(at: wavURL, backend: backend) { fraction in
                     progress("Identifying speakers · \(Int(fraction * 100))%")
                 }
+                speakerSegments = diarizationResult.segments
+                speakerCentroids = diarizationResult.speakerCentroids
                 if !speakerSegments.isEmpty {
                     diarizedTranscript = formatTranscriptWithSpeakers(
                         transcription: transcription,
@@ -236,46 +240,23 @@ enum AudioFileImportController {
             } catch {
                 fputs("[import] diarization failed, using raw transcript: \(error)\n", stderr)
             }
+        } else {
+            DiarizationOutcomeLog.shared.record(.notLoaded)
         }
 
         try Task.checkCancellation()
 
         let finalTranscript = TranscriptFormatter.applyingVocabulary(to: diarizedTranscript, words: config.meetingTranscriptVocabulary)
         let wordCount = DictationStore.countWords(in: finalTranscript)
-        let generatedTitle: String
-        progress("Generating title...")
-        if let autoTitle = await MeetingSummaryClient.generateTitle(transcript: finalTranscript, config: config),
-           !autoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            generatedTitle = autoTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            generatedTitle = title
-        }
-
-        try Task.checkCancellation()
-
-        progress("Generating summary...")
         let templateSnapshot = context.templateSnapshot
-        let formattedNotes: String
-        var summaryFailureMessage: String? = nil
-        do {
-            formattedNotes = try await MeetingSummaryClient.summarize(
-                transcript: finalTranscript,
-                meetingTitle: generatedTitle,
-                config: config,
-                template: templateSnapshot,
-                existingNotes: nil,
-                manualNotesToRetain: ""
-            )
-        } catch {
-            fputs("[import] summary generation failed: \(MeetingSummaryLog.category(for: error))\n", stderr)
-            summaryFailureMessage = MeetingSummaryClient.notificationFailureMessage(for: error)
-            formattedNotes = MeetingSummaryClient.summaryFailureNotes(
-                transcript: finalTranscript,
-                meetingTitle: generatedTitle,
-                error: error,
-                manualNotes: ""
-            )
-        }
+        let (generatedTitle, formattedNotes, summaryFailureMessage) = try await generateTitleAndSummary(
+            transcript: finalTranscript,
+            fallbackTitle: title,
+            config: config,
+            templateSnapshot: templateSnapshot,
+            isFolderPrivate: { await controller.isFolderPrivateFailingClosed(id: folderID) },
+            progress: progress
+        )
 
         try Task.checkCancellation()
 
@@ -302,6 +283,15 @@ enum AudioFileImportController {
             folderID: folderID
         )
 
+        if !speakerSegments.isEmpty {
+            diarizedTranscript = await controller.recordAndApplyPostDiarizationSpeakers(
+                meetingID: meetingID,
+                segments: speakerSegments,
+                speakerCentroids: speakerCentroids,
+                existingTranscript: diarizedTranscript
+            )
+        }
+
         return ImportResult(
             meetingID: meetingID,
             title: generatedTitle,
@@ -314,6 +304,73 @@ enum AudioFileImportController {
     }
 
     // MARK: - Helpers
+
+    /// Generates an imported meeting's title and summary, re-checking folder privacy
+    /// right before the summary request so a folder marked private during title
+    /// generation blocks untrusted summary backends.
+    static func generateTitleAndSummary(
+        transcript: String,
+        fallbackTitle: String,
+        config: AppConfig,
+        templateSnapshot: MeetingTemplateSnapshot,
+        isFolderPrivate: @escaping @Sendable () async -> Bool,
+        progress: @escaping @Sendable (String) -> Void,
+        generateTitle: @escaping @Sendable (String, AppConfig, Bool) async -> String? = { transcript, config, isPrivate in
+            await MeetingSummaryClient.generateTitle(
+                transcript: transcript,
+                config: config,
+                isPrivateMeeting: isPrivate
+            )
+        },
+        summarize: @escaping @Sendable (String, String, AppConfig, MeetingTemplateSnapshot, Bool) async throws -> String = { transcript, title, config, template, isPrivate in
+            try await MeetingSummaryClient.summarize(
+                transcript: transcript,
+                meetingTitle: title,
+                config: config,
+                template: template,
+                existingNotes: nil,
+                manualNotesToRetain: "",
+                isPrivateMeeting: isPrivate
+            )
+        }
+    ) async throws -> (title: String, formattedNotes: String, summaryFailureMessage: String?) {
+        // An import filed into a private folder is a private meeting from the moment it is saved.
+        let isTitlePrivateMeeting = await isFolderPrivate()
+        let generatedTitle: String
+        progress("Generating title...")
+        if let autoTitle = await generateTitle(transcript, config, isTitlePrivateMeeting),
+           !autoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            generatedTitle = autoTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            generatedTitle = fallbackTitle
+        }
+
+        try Task.checkCancellation()
+
+        progress("Generating summary...")
+        let isSummaryPrivateMeeting = await isFolderPrivate()
+        let formattedNotes: String
+        var summaryFailureMessage: String? = nil
+        do {
+            formattedNotes = try await summarize(
+                transcript,
+                generatedTitle,
+                config,
+                templateSnapshot,
+                isSummaryPrivateMeeting
+            )
+        } catch {
+            fputs("[import] summary generation failed: \(MeetingSummaryLog.category(for: error))\n", stderr)
+            summaryFailureMessage = MeetingSummaryClient.notificationFailureMessage(for: error)
+            formattedNotes = MeetingSummaryClient.summaryFailureNotes(
+                transcript: transcript,
+                meetingTitle: generatedTitle,
+                error: error,
+                manualNotes: ""
+            )
+        }
+        return (generatedTitle, formattedNotes, summaryFailureMessage)
+    }
 
     private static func temporaryWAVURL() throws -> URL {
         let directory = FileManager.default.temporaryDirectory

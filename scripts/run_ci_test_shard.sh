@@ -54,11 +54,13 @@ case "${shard}" in
       ICloudSyncCallbackDeadlineTests
       MuesliCLITests
       CapturesCLITests
+      DiarizeCLITests
       ChatGPTAuthTests
       ChatGPTResponsesTransportTests
       ChatGPTTokenStorageTests
       OpenRouterAuthTests
       SettingsPermissionRefreshReasonTests
+      SettingsSearchTests
       InteractionPermissionMonitorTests
       PermissionRestartRecoveryTests
       LaunchAtLoginManagerTests
@@ -112,6 +114,9 @@ case "${shard}" in
       BodhanArtifactValidationTests
       BodhanLifecycleTests
       BodhanMetalDecoderTests
+      MLXAsrDecodeGuardTests
+      MLXAsrModelStoreTests
+      MLXAsrLifecycleTests
       DictationBackendPreparationTests
       BufferedTranscriptionBackendIntegrationTests
       ContributionMilestoneTests
@@ -121,6 +126,23 @@ case "${shard}" in
       AutoTypeModelComparisonTests
       AutoTypeInputMethodInstallTests
       AutoTypeModelDeletionTests
+      UISnapshotTests
+      RecordingRetentionPlannerTests
+      RecordingRetentionSchemaTests
+      RecordingRetentionServiceTests
+      LiveRetentionRunTests
+      FolderClassificationCoordinatorTests
+      FolderClassificationLLMTests
+      FolderClassificationRulesTests
+      FolderClassificationStoreTests
+      LiveClassificationRunTests
+      CustomLLMModelCatalogTests
+      CustomLLMModelListControllerTests
+      SummaryBackendLockTests
+      LiveTranscriptParagraphsTests
+      LiveTabAutoSelectTests
+      RecordingIndicatorIconTests
+      NarrowLayoutTests
     )
     ;;
   dictation-transcription)
@@ -182,6 +204,8 @@ case "${shard}" in
       PromptLookupDecodingTests
       Qwen35MetalTests
       LFM3MetalTests
+      PhononRefinerTests
+      PhononRefinerEvaluationTests
       CleanupModelUpdateTests
       DictationModelUpdateTests
       QwenMLXDownloadTests
@@ -258,6 +282,16 @@ case "${shard}" in
       DictionarySuggestionPromptControllerTests
       Nemotron35ModelStoreTests
       NemotronWavLoaderTests
+      LiveSpeakerLabelSessionTests
+      LiveSpeakerLabelerTests
+      LiveSpeakerRealModelSmokeTests
+      LiveSpeakerResampleTests
+      LiveSpeakerSupportTests
+      SpeakerEmbeddingSmokeTests
+      SpeakerIdentityPipelineTests
+      SpeakerIdentityStoreTests
+      SpeakerVoiceprintMatcherTests
+      VoiceprintBackfillTests
     )
     ;;
   meetings)
@@ -266,6 +300,9 @@ case "${shard}" in
       BufferedMeetingPartialEngineTests
       BufferedMicrophoneCaptureTests
       MeetingMicrophoneDeliveryTests
+      InPersonMeetingTests
+      DiarizationOutcomeLogTests
+      InPersonLiveSpeakerTests
       StreamingMicRecorderBufferTests
       AudioAttributionServiceTests
       CameraActivityMonitorTests
@@ -309,6 +346,8 @@ case "${shard}" in
       MeetingSpeakerAttributionStoreTests
       MeetingSpeakerIntegrationTests
       MeetingDetectorTests
+      MeetingCallEndDetectionTests
+      MeetingSignalLossAlertTests
       MeetingParticipantStoreTests
       MeetingProcessingStageTests
       MeetingRecordingWriterTests
@@ -320,6 +359,7 @@ case "${shard}" in
       MeetingRecordingTranscriberTests
       MeetingTranscriptHealthMonitorTests
       MeetingSessionDiagnosticsTests
+      MLXAsrChunkRunnerTests
       MeetingResumePolicyTests
       MeetingSessionRecoveryPolicyTests
       MeetingSessionTitleTests
@@ -331,6 +371,7 @@ case "${shard}" in
       CustomLLMHeaderPropagationTests
       CustomLLMRequestHeadersTests
       InstallerVolumeScanTests
+      EndpointURLCommandTests
       SettingsModelFieldTests
       MeetingSummaryClientTests
       MeetingPipelineStatusTests
@@ -369,6 +410,11 @@ case "${shard}" in
       SpeakerAttributionTests
       MeetingSummaryBackendTests
       MeetingResummarizationPolicyTests
+      LateSummaryPolicyTests
+      MeetingSummaryStageGateTests
+      ResumeAvailabilityPolicyTests
+      ResumeStartFailureStoreTests
+      ResumeWhileSummarizingControllerTests
       MeetingTemplateResolutionTests
       MeetingTemplatesDefaultFallbackTests
       RouteAwareMeetingMicRecorderTests
@@ -377,16 +423,39 @@ case "${shard}" in
       CalendarPermissionStateTests
       DisabledCalendarFilterTests
       GoogleCalendarTests
+      ActiveRecordingSidebarItemTests
+      SidebarMeetingEntryTests
+      DetectedCallMatcherTests
+      MeetingCallEndScenarioTests
+      BrowserAutomationPermissionTests
+      LiveCalendarEventActionsTests
       PlannedCalendarFolderTests
       CalendarMenuPresentationTests
       CalendarMenuActionTests
       CalendarInviteDocumentTests
       CalendarDocumentTitleResolverTests
       UpcomingMeetingsWindowTests
+      LiveStudioSummaryTests
+      MeetingVaultExporterTests
+      PrivateMeetingCLISyncTests
+      PrivateMeetingICloudRemovalTests
+      PrivateMeetingChatTests
+      PrivateMeetingExportTests
+      PrivateMeetingPolicyTests
+      PrivateMeetingsStoreTests
+      TimeTurnerRecapPrivateMeetingTests
       MeetingTitleLayoutTests
       # Builds offscreen NSPanels; kept out of core's concurrent NSApp.windows
       # pointer-interaction suite.
       FloatingMeetingTranscriptTests
+      CallRosterParserTests
+      CallRosterNamingTests
+      CallRosterTrackerTests
+      LiveMeetingSpeakerStateTests
+      LiveVoiceprintMatcherTests
+      LiveSpeakerReconcilerTests
+      SpeakerPickerTests
+      MeetingSpeakerColorScopeTests
     )
     ;;
   *)

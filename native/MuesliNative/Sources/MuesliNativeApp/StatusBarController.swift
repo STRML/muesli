@@ -9,8 +9,10 @@ final class CalendarMenuMeetingPayload: NSObject {
     let calendarOccurrence: CalendarOccurrenceReference
     let endDate: Date
     let autoStopSource: MeetingAutoStopSource?
+    let meetingURL: URL?
 
     init(event: UnifiedCalendarEvent) {
+        self.meetingURL = event.meetingURL
         self.event = event
         self.title = event.title
         self.calendarOccurrence = event.resolvedCalendarOccurrence
@@ -86,7 +88,10 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
         }
     }
 
-    func setStatus(_ text: String) {}
+    /// Dictation changes state without a menu rebuild, so the recording dot follows it here.
+    func setStatus(_ text: String) {
+        applyIcon()
+    }
 
     func refresh() {
         if !isTrackingMenu { needsPresentationUpdate = true }
@@ -96,6 +101,21 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
         }
         updateMenuBarTitle()
         updateUpdateBadge()
+        applyIcon()
+    }
+
+    /// The menu bar mark, with a red dot while a meeting or dictation is recording, and the same dot
+    /// on the Dock icon.
+    private func applyIcon() {
+        guard let button = statusItem.button else { return }
+        let recording = controller.isRecordingIndicatorActive
+        let base = statusIcon
+        if recording, let base {
+            button.image = MenuBarIconRenderer.withRecordingDot(base)
+        } else {
+            button.image = base
+        }
+        DockRecordingIndicator.update(isRecording: recording)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -168,14 +188,17 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
     }
 
     func refreshIcon() {
-        statusItem.button?.image = statusIcon
+        applyIcon()
         updateMenuBarTitle()
         updateUpdateBadge()
     }
 
     func updateMenuBarTitle() {
         let detail: String?
-        if let countdownOverride {
+        if controller.appState.isMeetingCallEnded {
+            // Visible even with the main window closed; the menu below has Stop.
+            detail = "Call ended?"
+        } else if let countdownOverride {
             detail = countdownOverride
         } else if controller.config.showNextMeetingInMenuBar {
             let now = Date()
@@ -204,10 +227,10 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
 
     private func build() {
         if let button = statusItem.button {
-            button.image = statusIcon
             button.imageScaling = .scaleProportionallyDown
             button.toolTip = AppIdentity.displayName
         }
+        applyIcon()
         rebuildMenu()
         updateMenuBarTitle()
         statusItem.menu = menu
@@ -354,6 +377,10 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
             menu.addItem(actionItem(
                 title: "Start Meeting Recording",
                 action: #selector(MuesliController.startMeetingRecordingFromMenuBar)
+            ))
+            menu.addItem(actionItem(
+                title: "Start In-Person Meeting",
+                action: #selector(MuesliController.startInPersonMeetingRecording)
             ))
         }
         menu.addItem(.separator())

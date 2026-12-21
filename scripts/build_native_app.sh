@@ -93,27 +93,51 @@ SWIFT_BUILD_ARGS=(--package-path "$PACKAGE_DIR" -c "$BUILD_CONFIG")
 if [[ -n "${MUESLI_SWIFTPM_BUILD_SYSTEM:-}" ]]; then
   SWIFT_BUILD_ARGS+=(--build-system "$MUESLI_SWIFTPM_BUILD_SYSTEM")
 fi
+# A dev build (a MuesliDev* identity in any configuration, or any debug build) claims its
+# installed app's slot, then builds in a cache private to this worktree, seeded with an APFS
+# clone of an idle donor on first use (see muesli_spm_cache.sh). Other builds share `release`.
+SCRATCH_CHANNEL="release"
 if DEV_SLOT="$(muesli_dev_slot "$APP_NAME")" || [[ "$BUILD_CONFIG" == debug ]]; then
-  DEV_SLOT="${DEV_SLOT:-default}"
-  muesli_lock_slot "$DEV_SLOT"
-  if muesli_spm_scratch_disabled; then
-    CACHE_BASE="$(muesli_default_spm_cache_root)/lanes/$DEV_SLOT"
-  else
-    CACHE_BASE="$(muesli_slot_path "$DEV_SLOT")"
-  fi
-  XCODE_BASE="$CACHE_BASE"
-else
-  CACHE_BASE="$(muesli_resolve_spm_scratch_path release)"
-  XCODE_BASE="$(muesli_default_spm_cache_root)/release"
+  muesli_lock_slot "${DEV_SLOT:-default}"
+  SCRATCH_CHANNEL="$(muesli_worktree_spm_scratch_channel dev "$ROOT")"
 fi
 if ! muesli_spm_scratch_disabled; then
-  SWIFTPM_SCRATCH_PATH="$CACHE_BASE"
+  if [[ "$SCRATCH_CHANNEL" == "release" ]]; then
+    SWIFTPM_SCRATCH_PATH="$(muesli_resolve_spm_scratch_path release)"
+  else
+    SWIFTPM_SCRATCH_PATH="$(muesli_worktree_spm_scratch_path dev "$ROOT")"
+  fi
   mkdir -p "$SWIFTPM_SCRATCH_PATH"
   SWIFT_BUILD_ARGS+=(--scratch-path "$SWIFTPM_SCRATCH_PATH")
   echo "Using SwiftPM scratch path: $SWIFTPM_SCRATCH_PATH"
 fi
 
 mkdir -p "$DIST_DIR"
+
+# Xcode 27+ ships a `metal` stub in XcodeDefault.xctoolchain that SwiftPM invokes directly
+# (unlike xcodebuild/xcrun), failing unless EXTERNAL_TOOLCHAINS_DIR and TOOLCHAINS point at
+# the mounted MetalToolchain component. Keep this scoped to `swift build` so xcodebuild's
+# DerivedData build settings stay stable across incremental rebuilds.
+SWIFT_BUILD_ENV=()
+if [[ -z "${EXTERNAL_TOOLCHAINS_DIR:-}" ]]; then
+  METAL_INFO="$(xcodebuild -showComponent MetalToolchain 2>/dev/null || true)"
+  METAL_SEARCH_PATH="$(printf '%s\n' "$METAL_INFO" | sed -n 's/^Toolchain Search Path: //p' | head -n 1)"
+  METAL_ID="$(printf '%s\n' "$METAL_INFO" | sed -n 's/^Toolchain Identifier: //p' | head -n 1)"
+  if [[ -n "$METAL_SEARCH_PATH" && -d "$METAL_SEARCH_PATH" && -n "$METAL_ID" ]]; then
+    SWIFT_BUILD_ENV=(
+      "EXTERNAL_TOOLCHAINS_DIR=$METAL_SEARCH_PATH"
+      "TOOLCHAINS=${TOOLCHAINS:-$METAL_ID com.apple.dt.toolchain.XcodeDefault}"
+    )
+  fi
+fi
+
+run_swift_build() {
+  if [[ ${#SWIFT_BUILD_ENV[@]} -gt 0 ]]; then
+    env "${SWIFT_BUILD_ENV[@]}" swift build "$@"
+  else
+    swift build "$@"
+  fi
+}
 
 XCODE_APP_DIR=""
 if [[ "$USE_XCODE_BUILD" == "1" ]]; then
@@ -125,11 +149,17 @@ if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   XCODE_CONFIG="Debug"
   [[ "$BUILD_CONFIG" == "release" ]] && XCODE_CONFIG="Release"
 
-  XCODE_DERIVED_DATA="${MUESLI_XCODEBUILD_DERIVED_DATA:-$XCODE_BASE/xcodebuild/$APP_NAME-$BUILD_CONFIG}"
+  # Scope DerivedData like the SwiftPM scratch path: per-worktree for dev builds
+  # and per-app-name so concurrent dev lanes (MuesliDevA/B/C) and the
+  # production build never share an xcodebuild cache directory.
+  XCODE_DERIVED_DATA="${MUESLI_XCODEBUILD_DERIVED_DATA:-$(muesli_default_spm_cache_root)/$SCRATCH_CHANNEL/xcodebuild/$APP_NAME-$BUILD_CONFIG}"
+  if [[ "$SCRATCH_CHANNEL" != "release" ]]; then
+    muesli_seed_worktree_derived_data "$XCODE_DERIVED_DATA" "$ROOT" "$APP_NAME-$BUILD_CONFIG" || true
+  fi
   mkdir -p "$XCODE_DERIVED_DATA"
 
   echo "Generating Xcode project (xcodegen)..."
-  (cd "$XCODE_PROJECT_DIR" && xcodegen generate)
+  (cd "$XCODE_PROJECT_DIR" && xcodegen generate --use-cache --cache-path "$XCODE_DERIVED_DATA/.xcodegen-cache")
 
   echo "Building app target via xcodebuild ($XCODE_CONFIG)..."
   set +e
@@ -163,7 +193,7 @@ if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   fi
 else
   set +e
-  swift build "${SWIFT_BUILD_ARGS[@]}" --product "$APP_BINARY"
+  run_swift_build "${SWIFT_BUILD_ARGS[@]}" --product "$APP_BINARY"
   status=$?
   set -e
 
@@ -174,7 +204,7 @@ else
 fi
 
 set +e
-swift build "${SWIFT_BUILD_ARGS[@]}" --product "$CLI_BINARY"
+run_swift_build "${SWIFT_BUILD_ARGS[@]}" --product "$CLI_BINARY"
 status=$?
 set -e
 
@@ -183,7 +213,7 @@ if [[ $status -ne 0 ]]; then
   exit $status
 fi
 
-BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
+BIN_DIR="$(run_swift_build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
 CLI_BIN="$BIN_DIR/$CLI_BINARY"
 if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   APP_BIN="$XCODE_APP_DIR/Contents/MacOS/$XCODE_PRODUCT_NAME"
@@ -414,7 +444,7 @@ cat > "$STAGED_APP_DIR/Contents/Info.plist" <<PLIST
   <key>NSMicrophoneUsageDescription</key>
   <string>$APP_DISPLAY_NAME records microphone audio for dictation, meetings, and Vidshot narration.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>$APP_DISPLAY_NAME checks your browser's active tab to identify meeting links.</string>
+  <string>$APP_DISPLAY_NAME reads browser tab addresses (your active tab, and open tabs across browser windows while the browser is using the microphone or camera) to detect meeting links and match the call to your calendar event for the meeting title and speaker names. This is optional: if you choose Don't Allow, recording still works and meetings are named by time.</string>
   <key>NSInputMonitoringUsageDescription</key>
   <string>$APP_DISPLAY_NAME monitors keyboard events to trigger push-to-talk dictation.</string>
   <key>NSAudioCaptureUsageDescription</key>

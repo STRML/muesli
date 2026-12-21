@@ -303,10 +303,10 @@ does not enter SQLite, CloudKit, telemetry, exports, or CLI output.
 - Only the text-record subset of dictations and meetings participates in iCloud
   sync. A column living on one of those tables is not automatically a synced
   field.
-- People, folders, computer-use traces, live checkpoints, resume snapshots,
-  media paths and video records, chat history and memory, import provenance,
-  destination-app attribution, AutoType typeahead history, and Insights data are
-  local-only.
+- People, speaker profiles and voiceprints, folders, computer-use traces, live
+  checkpoints, resume snapshots, media paths and video records, chat history and
+  memory, import provenance, destination-app attribution, AutoType typeahead
+  history, and Insights data are local-only.
 - Global search uses the local FTS5 projections described below; legacy scoped
   searches may still use parameterized `LIKE` queries. Ask Meetings has a separate
   FTS5 index, `meeting_chat_fts`, over revisioned meeting passages. Its FTS shadow
@@ -333,6 +333,13 @@ erDiagram
     meeting_people ||--o{ meeting_person_emails : "has sourced email addresses"
     meetings ||--o{ meeting_transcript_checkpoints : "has live checkpoints"
     meetings ||--o| meeting_resume_snapshots : "has resume safety snapshot"
+    meetings ||--o{ meeting_speakers : "has diarized speakers"
+    speaker_profiles ||--o{ speaker_voiceprints : "has voiceprints"
+    speaker_profiles |o--o{ meeting_speakers : "names"
+    meetings ||--o{ folder_suggestions : "has folder suggestions"
+    meeting_folders ||--o{ folder_suggestions : "is suggested"
+    meeting_folders ||--o{ classification_memory : "is learned for"
+    meetings ||--o| classification_learned : "is counted in memory"
     meetings ||--o{ meeting_video_clips : "owns local video"
     meetings ||--o{ meeting_imports : "has import provenance"
     dictations ||--o| bodhan_wbcs_measurements : "has speech measurement"
@@ -395,6 +402,9 @@ meeting, or iPhone meeting record.
   `note_only`, or `failed`)
 - Origin/type: `source` (`meeting`, `audio_import`, or `ios`)
 - Local files: `mic_audio_path`, `system_audio_path`, `saved_recording_path`
+- Audio retention: `recording_pinned` (`1` exempts the meeting's audio from
+  disk-budget pruning). Pruning only clears the three path columns; the
+  transcript, notes and row are never removed.
 - Local visual context: `visual_context` (serialized metadata; video files remain
   outside SQLite)
 - Calendar snapshot: `calendar_event_id`, `calendar_occurrence_key`,
@@ -463,47 +473,54 @@ it does not alter sync state or infer a device from unrelated imported meetings.
 |---|---|---|---|
 | `computer_use_traces` | Final status, message, and JSON event trace for a CUA dictation | Unique `dictation_id`; cascades with its dictation | Local-only |
 | `meeting_participants` | Calendar-attendee or Apple Contact snapshots, source, suppression state and canonical `person_id` | `(meeting_id, participant_identifier)`; cascades with its meeting | Local-only |
-| `meeting_people` | Stable local person identity and display name | `id` | Local-only |
+| `meeting_people` | Stable local person identity, canonical display name, `merged_into_id` shell link, and `display_name_is_manual` lock | `id` | Local-only |
 | `meeting_person_identifiers` | Source identifiers associated with a person | `identifier`; references `meeting_people` | Local-only |
-| `meeting_person_emails` | Email addresses and the source identifier that supplied each | `(person_id, email, source_identifier)`; references `meeting_people` | Local-only |
-| `meeting_people_fts` | Derived FTS5 index of person names and sourced email addresses | Rowid matches `meeting_people.rowid`; maintained by triggers | Local-only |
-| `meeting_people_merges` | Confirmed person merges and undo state | `id`; ordered for reversal | Local-only |
-| `meeting_people_merge_identifiers`, `meeting_people_merge_emails`, `meeting_people_merge_participants` | Original ownership needed to reverse a confirmed merge | Merge ID and respective source keys | Local-only |
+| `meeting_person_emails` | Email addresses, optional label, and the source identifier that supplied each | `(person_id, email, source_identifier)`; references `meeting_people` | Local-only |
+| `meeting_person_phones` | Phone numbers (`normalized_phone`, `display_phone`, optional `label`) and provenance | `(person_id, normalized_phone, source_identifier)`; cascades with `meeting_people` | Local-only |
+| `meeting_person_aliases` | Nicknames, former/alternate names, and merge-preserved display names | `(person_id, alias, source_identifier)`; cascades with `meeting_people` | Local-only |
+| `meeting_people_fts_map`, `meeting_people_fts_v2` | VACUUM-safe `INTEGER PRIMARY KEY` map and derived FTS5 index of person names, emails, phones, and aliases | `fts_rowid` matches `meeting_people_fts_v2.rowid`; maintained by insert/update/delete triggers | Local-only |
+| `meeting_people_merge_batches`, `meeting_people_merges` | Confirmed pairwise and N-way batch person merges, canonical-label metadata, and undo state | `batch_id` / `id`; ordered for LIFO/DAG reversal | Local-only |
+| `meeting_people_merge_identifiers`, `meeting_people_merge_emails`, `meeting_people_merge_phones`, `meeting_people_merge_aliases`, `meeting_people_merge_participants`, `meeting_people_merge_speaker_profiles` | Original ownership (including N:1 `speaker_profiles` IDs, never biometric BLOBs) needed to reverse a confirmed merge batch | Merge ID and respective source keys | Local-only |
 | `meeting_participant_suggestions` | Reviewable AI candidate name and quoted transcript or manual-note evidence, source fingerprint, and review state | Meeting, fingerprint and candidate name; cascades with its meeting | Local-only |
 | `meeting_speaker_attributions` | Local-only speaker attribution provenance (`manual`, `ocrActiveSpeaker`, `oneOnOneRoster`), confidence, optional `person_id`, and remembered rejected names | `(meeting_id, speaker_key)`; cascades with its meeting, clears on tombstone, and sets `person_id` to `NULL` if person is deleted | Local-only |
 | `meeting_transcript_checkpoints` | Incremental live transcript recovery segments | `id`; cascades with its meeting | Local-only |
 | `meeting_resume_snapshots` | Safety copy used while resuming a finished meeting | One row per `meeting_id`; cascades with its meeting | Local-only |
+| `recording_prune_log` | One row per audio file removed by disk-budget retention (`meeting_id`, `path`, `bytes`, `reason` of `budget`, `missing_file` or `repair_missing`, `pruned_at` as Unix `REAL`). Never holds transcript text | `id`; no foreign key, so it outlives the meeting | Local-only |
 
 `meeting_people.id` is the canonical local identity. A person may have multiple
-email addresses and source identifiers; neither an email nor a display name is
-the person key. `meeting_person_identifiers` maps the source identifier to that
-identity, while `meeting_person_emails` records each normalized address together
-with the identifier that supplied it. `meeting_participants` preserves the source
-snapshot for each meeting and points to its canonical person. The migration
-backfills exact preexisting source identifiers without merging namesakes. Exact
-email addresses and Contact source identifiers can identify possible duplicates;
-no records are merged without an explicit user confirmation. Confirmed merges
-move source associations to the chosen identity in one transaction and journal
-their original ownership. Undo restores associations that still exist, honors
-subsequent deletions, and requires overlapping merges to be undone newest first.
-New associations under a moved source identifier follow that identifier if the
-merge is undone. Do not modify the merge journal outside the store APIs. Meeting
-search and related meetings join by `person_id`, not by name or address. The People search index
-contains the canonical name and all sourced addresses; its FTS5 rows are derived
-and maintained by database triggers. Keep that index consistent when adding new
-mutation paths.
+email addresses, phone numbers, aliases, source identifiers, and linked `speaker_profiles`
+rows; neither an email nor a display name is the person key. `meeting_person_identifiers`
+maps the source identifier to that identity, while `meeting_person_emails`,
+`meeting_person_phones`, and `meeting_person_aliases` record multi-value contact fields
+together with their provenance. `meeting_participants` preserves the source snapshot for
+each meeting and points to its canonical person. Exact email addresses, Contact source
+identifiers, and co-occurring same-name voice/participant records can identify possible
+duplicates; no records are merged without an explicit user confirmation. Confirmed
+pairwise or N-way batch merges move source associations and N:1 `speaker_profiles` pointers
+to the chosen identity in one transaction, set `merged_into_id` on absorbed sources so they
+never resurface in the directory, preserve absorbed non-email display names as aliases, and
+journal original ownership (never biometric BLOBs). Undo reverses an entire batch atomically,
+restores associations that still exist, honors subsequent deletions and post-merge manual
+renames, and requires overlapping merges to be undone newest first. Do not modify the merge
+journal outside the store APIs. Meeting search and related meetings join by `person_id`
+across both unsuppressed `meeting_participants` and `meeting_speakers` (via
+`speaker_profiles.person_id`). The People search index (`meeting_people_fts_v2`) is keyed via
+the `VACUUM`-safe `meeting_people_fts_map` table and indexes canonical names, emails, phones
+(formatted, normalized, and national digits), and aliases via insert/update/delete triggers.
 
 The `source` column distinguishes `calendar` from `manual` meeting rows. Removing
 a calendar attendee or OCR-discovered (`ocr:`) attendee sets `is_suppressed` so a
 later EventKit refresh or summary regeneration does not make that row visible
 again; removing a manually added Contact deletes its row. Only
-unsuppressed associations on undeleted meetings are shown in People or related
-meetings. Clearing meetings also clears local people, identifiers and emails.
-Deleting an individual meeting removes its participant snapshots and suggestions,
-but retains canonical people, source identifiers, email provenance and merge
-journals, including for people with no remaining visible meetings. This preserves
-identity and undo history if the person appears again; clearing meetings removes
-these local records. People with no visible meetings are omitted from the directory.
+unsuppressed associations on undeleted meetings or active voiceprint-backed/speaker-linked
+people (with `merged_into_id IS NULL`) are shown in People or related meetings. Clearing
+meetings clears local participants, merge journals, contact fields, and meeting-only people,
+prunes 0-voiceprint `speaker_profiles`, and retains only `meeting_people` rows linked to
+surviving voiceprint-backed `speaker_profiles`. Deleting an individual meeting removes its
+participant snapshots and suggestions, but retains canonical people, source identifiers,
+provenance, and merge journals, including for people with no remaining visible meetings.
+This preserves identity and undo history if the person appears again. People with no visible
+meetings and no saved voiceprints are omitted from the directory.
 Use the store APIs to update these records so identities, provenance, search indexes,
 and meeting-level invalidation stay consistent. People data, Contacts identifiers,
 and suggestion evidence are local-only; do not add them to CloudKit, telemetry,
@@ -544,6 +561,24 @@ unreleased direct Google OAuth integration does not import or persist meeting
 participants; Google calendars exposed through macOS Calendar use this EventKit
 path.
 
+### Named speakers (voiceprints)
+
+Speaker embeddings are biometric data. These tables are strictly local: they
+never enter `SyncTextRecord`, CloudKit, telemetry, exports, CLI JSON, or logs.
+Code lives in `MuesliCore/SpeakerIdentityStore.swift` and
+`MuesliCore/SpeakerVoiceprintMatcher.swift`.
+
+| Table | Purpose | Key and deletion behavior |
+|---|---|---|
+| `speaker_profiles` | A named speaker label (`name`, `created_at` Unix time, N:1 `person_id` FK to `meeting_people`) | `id`; `name` is unique case-insensitively (`idx_speaker_profiles_name`) and stays immutable as the transcript-label key; multiple profiles may share one canonical `person_id` (grouped at voiceprint match time under one representative profile) |
+| `speaker_voiceprints` | Float32 embedding `BLOB` plus `dimension`, taken from a meeting speaker's centroid when the user names that speaker; `source_meeting_id` is a plain integer, not a foreign key | `id`; cascades with its profile |
+| `meeting_speakers` | Each meeting's diarized remote speakers: `label` is the token currently printed in `raw_transcript` ("Speaker 2", or the name after a rename), `embedding` is the meeting centroid (NULL when the speaker had too little audio), `profile_id` the matched or assigned person | `(meeting_id, label)`; cascades with a hard-deleted meeting, deleted explicitly when a meeting is soft-deleted or cleared, `profile_id` set to NULL when the person is deleted |
+
+Naming a speaker rewrites only exact `[HH:MM:SS] <label>: ` line prefixes in
+`raw_transcript` (marking the meeting `sync_dirty`, like any transcript edit),
+except for private meetings, whose transcript is left unchanged so a name never
+reaches iCloud through them. Deleting a person keeps the typed name in
+transcripts.
 ### On-device chat model preference
 
 `AppConfig` adds optional `gemma_chat_model` in local `config.json`, with E2B as
@@ -737,6 +772,23 @@ Stores the local nested Meetings sidebar hierarchy.
 - Ordering: `sort_order`
 - Meetings reference folders through `meetings.folder_id`
 - Local-only; folder membership is not part of `SyncTextRecord`
+
+#### Folder auto-classification
+
+Three local-only tables back the suggest-and-confirm folder classifier
+(`FolderClassificationStore.swift`, rules in `FolderClassificationRules.swift`).
+All of them cascade when their folder or meeting is deleted, and none is synced.
+
+| Table | Purpose | Key |
+|---|---|---|
+| `folder_suggestions` | One suggested folder for an unfiled meeting: `source` (`series`, `email`, `title`, `llm`), `confidence` 0–1, human-readable `reason`, and `state` (`pending`, `accepted`, `rejected`, `dismissed`, `auto_applied`) | `id`; unique `(meeting_id, folder_id, source)`, so a dismissed suggestion is never re-created |
+| `classification_memory` | What the user's own filing taught: per `kind` (`series`, `email`, `title`) and normalized `key`, how many meetings were filed into `folder_id` (`confirmations`) and how many suggestions built on it were rejected (`contradictions`) | `(kind, key, folder_id)` |
+| `classification_learned` | Which folder a meeting is currently counted under in `classification_memory`, with the exact keys counted (`keys_json`). Makes learning idempotent and lets a later move take the count back | `meeting_id` |
+
+Keys are calendar series ids, lowercased attendee addresses without `mailto:`,
+and titles normalized by stripping meeting-app prefixes, dates, times and digits.
+Only user moves and accepted suggestions are learned. A policy auto-apply is
+stored as `auto_applied` and never counted as a confirmation.
 
 #### `cloud_sync_state`
 

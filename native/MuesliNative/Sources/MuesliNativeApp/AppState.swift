@@ -2,6 +2,11 @@ import Foundation
 import Observation
 import MuesliCore
 
+enum DashboardFindDestination: Equatable {
+    case globalSearch
+    case settingsSearch
+}
+
 enum DashboardTab: String, CaseIterable {
     case timeline
     case timeTurner
@@ -173,11 +178,18 @@ enum OpenRouterModelCatalogLoadState: Equatable {
     case failed(String)
 }
 
+enum CustomLLMModelCatalogLoadState: Equatable {
+    case idle
+    case loading
+    case loaded
+    case failed(String)
+}
+
 @MainActor
 @Observable
 final class AppState {
     var privateMode = ContentPrivacy.shared.isEnabled
-    var anonymousAnalyticsDisabled = UserDefaults.standard.bool(forKey: TelemetryPrivacyGate.disabledKey)
+    var anonymousAnalyticsDisabled = TelemetryPrivacyGate.storedDisabled(.standard)
     // Dashboard data
     // Also changes when a mutation affects a row outside the first visible page.
     var timelineHistoryRevision: UInt64 = 0
@@ -195,10 +207,19 @@ final class AppState {
     var selectedMeetingID: Int64?
     var selectedMeetingRecord: MeetingRecord?
     var folders: [MeetingFolder] = []
+    /// Meetings that are private, directly or through a folder, and the subset flagged on the meeting itself.
+    var privateMeetingIDs: Set<Int64> = []
+    var directlyPrivateMeetingIDs: Set<Int64> = []
     var selectedFolderID: Int64?  // nil = "All Meetings"
+    // Folder suggestions Inbox (FolderClassification*.swift).
+    var folderSuggestionRows: [FolderSuggestionInboxRow] = []
+    var isFolderInboxSelected = false
+    var isClassifyingUnfiledMeetings = false
     var meetingsNavigationState: MeetingsNavigationState = .browser
     var meetingDetailReturnDestination: MeetingDetailReturnDestination = .meetings
     var meetingNotesFocusRequest = 0
+    /// Lives here, not in the detail view, so remounting the view cannot forget a tab pick.
+    @ObservationIgnored var liveTabAutoSelect = LiveTabAutoSelect()
     var isMeetingTemplatesManagerPresented: Bool = false
     var isGranolaImportPresented: Bool = false
     var dictationStats: DictationStats = DictationStats(
@@ -230,6 +251,12 @@ final class AppState {
     // Live status
     var isMeetingRecording: Bool = false
     var isMeetingRecordingPaused: Bool = false
+    /// The meeting currently being recorded, nil while stopping or idle. Drives the sidebar's recording item.
+    var activeMeetingID: Int64?
+    /// The call the active recording followed has gone away. Drives the sidebar's "Call ended?" item.
+    var isMeetingCallEnded: Bool = false
+    /// The next calendar event or the detected call, shown above Timeline while nothing is recording.
+    var sidebarMeetingEntry: SidebarMeetingEntry?
     var isMeetingStarting: Bool = false
     var meetingStartStatus: String?
     var liveMeetingTranscript: String = ""
@@ -249,6 +276,12 @@ final class AppState {
     /// source; owner-gated by `liveMeetingTranscriptOwnerID` like the transcript.
     var liveMeetingPartialYou: String = ""
     var liveMeetingPartialOthers: String = ""
+    var liveMeetingSpeakerStore: LiveMeetingSpeakerStore = LiveMeetingSpeakerStore()
+    var liveDiarizationStatus: LiveDiarizationStatus = .off
+    var liveSpeakerProfiles: [SpeakerProfileSummary] = []
+    var liveMeetingParticipants: [MeetingParticipant] = []
+    var voiceprintBackfillState: VoiceprintBackfillState = .idle
+    var voiceprintBackfillEligibleCount: Int = 0
     var activeMeetingAudioWarning: ActiveMeetingAudioWarning?
     var completedMeetingAudioWarning: ActiveMeetingAudioWarning?
     var isReconnectingMeetingSystemAudio: Bool = false
@@ -260,6 +293,11 @@ final class AppState {
     var hasStoredOpenRouterCredential: Bool = false
     var openRouterSummaryModels: [SummaryModelPreset] = []
     var openRouterSummaryCatalogState: OpenRouterModelCatalogLoadState = .idle
+    /// Models the Custom LLM endpoint reports, for the Settings picker. `customLLMModelsFingerprint`
+    /// names the connection they were listed for, so a stale answer is never shown for a new endpoint.
+    var customLLMModels: [String] = []
+    var customLLMModelsState: CustomLLMModelCatalogLoadState = .idle
+    var customLLMModelsFingerprint = ""
     var openRouterTranscriptionModels: [SummaryModelPreset] = []
     var openRouterTranscriptionCatalogState: OpenRouterModelCatalogLoadState = .idle
     var upcomingCalendarEvents: [UnifiedCalendarEvent] = []
@@ -354,7 +392,33 @@ final class AppState {
     var searchResultDictations: [DictationRecord] = []
     var searchResultMeetings: [MeetingRecord] = []
     var focusSearchField: Bool = false
+    var focusSettingsSearchField: Bool = false
     var isSearchActive: Bool { !searchQuery.isEmpty }
+
+    nonisolated static func findDestination(
+        selectedTab: DashboardTab,
+        isSearchActive: Bool,
+        globalSearchPresented: Bool
+    ) -> DashboardFindDestination {
+        if selectedTab == .settings, !isSearchActive, !globalSearchPresented {
+            return .settingsSearch
+        }
+        return .globalSearch
+    }
+
+    func routeFindAction() {
+        switch Self.findDestination(
+            selectedTab: selectedTab,
+            isSearchActive: isSearchActive,
+            globalSearchPresented: globalSearchPresented
+        ) {
+        case .settingsSearch:
+            focusSettingsSearchField = true
+        case .globalSearch:
+            focusSettingsSearchField = false
+            globalSearchPresented = true
+        }
+    }
 
     // Navigation
     var timeTurnerDay = Date() {

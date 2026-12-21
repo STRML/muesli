@@ -1190,4 +1190,24 @@ struct MeetingCandidateResolverTests {
         #expect(candidate?.sourcePID == 53945)
         #expect(candidate?.evidence.contains(.audioInputProcess) == true)
     }
+
+    @Test("Control Center sensor attributions include Zen and Firefox as liveness browser processes")
+    func controlCenterLivenessIncludesZenAndFirefox() {
+        let processes = MeetingAutoStopPolicy.livenessAudioProcesses(
+            [],
+            sensorAttributions: SensorAttributionSnapshot(
+                micBundleIDs: ["app.zen-browser.zen"],
+                cameraBundleIDs: ["org.mozilla.firefox"],
+                observedAt: now
+            ),
+            runningProcessIDsByBundleID: [
+                "app.zen-browser.zen": 53945,
+                "org.mozilla.firefox": 12345,
+            ],
+            source: nil
+        )
+
+        #expect(processes.map(\.bundleID) == ["app.zen-browser.zen", "org.mozilla.firefox"])
+        #expect(processes.map(\.appName) == ["Zen", "Firefox"])
+    }
 }

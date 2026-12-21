@@ -695,11 +695,23 @@ public struct MeetingParticipant: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct MeetingPersonPhoneDraft: Equatable, Sendable {
+    public let displayPhone: String
+    public let label: String?
+
+    public init(displayPhone: String, label: String? = nil) {
+        self.displayPhone = displayPhone
+        self.label = label
+    }
+}
+
 public struct MeetingParticipantDraft: Equatable, Sendable {
     public let participantIdentifier: String
     public let displayName: String
     public let emailAddress: String?
     public let emailAddresses: [String]
+    public let phoneNumbers: [MeetingPersonPhoneDraft]
+    public let aliases: [String]
     public let personID: String?
 
     public init(
@@ -707,13 +719,138 @@ public struct MeetingParticipantDraft: Equatable, Sendable {
         displayName: String,
         emailAddress: String? = nil,
         emailAddresses: [String] = [],
+        phoneNumbers: [MeetingPersonPhoneDraft] = [],
+        aliases: [String] = [],
         personID: String? = nil
     ) {
         self.participantIdentifier = participantIdentifier
         self.displayName = displayName
         self.emailAddress = emailAddress
         self.emailAddresses = emailAddresses
+        self.phoneNumbers = phoneNumbers
+        self.aliases = aliases
         self.personID = personID
+    }
+}
+
+public struct MeetingPersonEmail: Identifiable, Equatable, Sendable {
+    public let email: String
+    public let label: String?
+    public let sourceIdentifier: String
+    public var id: String { "\(email.lowercased())|\(sourceIdentifier)" }
+
+    public init(email: String, label: String? = nil, sourceIdentifier: String) {
+        self.email = email
+        self.label = label
+        self.sourceIdentifier = sourceIdentifier
+    }
+}
+
+public struct MeetingPersonPhone: Identifiable, Equatable, Sendable {
+    public let normalizedPhone: String
+    public let displayPhone: String
+    public let label: String?
+    public let sourceIdentifier: String
+    public var id: String { "\(normalizedPhone)|\(sourceIdentifier)" }
+
+    public init(normalizedPhone: String, displayPhone: String, label: String? = nil, sourceIdentifier: String) {
+        self.normalizedPhone = normalizedPhone
+        self.displayPhone = displayPhone
+        self.label = label
+        self.sourceIdentifier = sourceIdentifier
+    }
+}
+
+public struct MeetingPersonAlias: Identifiable, Equatable, Sendable {
+    public let alias: String
+    public let sourceIdentifier: String
+    public var id: String { "\(alias.lowercased())|\(sourceIdentifier)" }
+
+    public init(alias: String, sourceIdentifier: String) {
+        self.alias = alias
+        self.sourceIdentifier = sourceIdentifier
+    }
+}
+
+public struct MeetingPersonSummary: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let primaryEmail: String?
+    public let emailCount: Int
+    public let phoneCount: Int
+    public let voiceprintCount: Int
+    public let meetingCount: Int
+
+    public init(
+        id: String,
+        displayName: String,
+        primaryEmail: String?,
+        emailCount: Int,
+        phoneCount: Int,
+        voiceprintCount: Int,
+        meetingCount: Int
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.primaryEmail = primaryEmail
+        self.emailCount = emailCount
+        self.phoneCount = phoneCount
+        self.voiceprintCount = voiceprintCount
+        self.meetingCount = meetingCount
+    }
+}
+
+public struct MeetingPersonDetail: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let emails: [MeetingPersonEmail]
+    public let phones: [MeetingPersonPhone]
+    public let aliases: [MeetingPersonAlias]
+    public let speakerProfiles: [SpeakerProfileSummary]
+    public let totalVoiceprintCount: Int
+    public let meetingCount: Int
+    public let identifiers: [String]
+
+    public init(
+        id: String,
+        displayName: String,
+        emails: [MeetingPersonEmail],
+        phones: [MeetingPersonPhone],
+        aliases: [MeetingPersonAlias],
+        speakerProfiles: [SpeakerProfileSummary],
+        totalVoiceprintCount: Int,
+        meetingCount: Int,
+        identifiers: [String]
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.emails = emails
+        self.phones = phones
+        self.aliases = aliases
+        self.speakerProfiles = speakerProfiles
+        self.totalVoiceprintCount = totalVoiceprintCount
+        self.meetingCount = meetingCount
+        self.identifiers = identifiers
+    }
+
+    public var asParticipantDraft: MeetingParticipantDraft {
+        MeetingParticipantDraft(
+            participantIdentifier: id,
+            displayName: displayName,
+            emailAddress: emails.first?.email,
+            emailAddresses: emails.map(\.email),
+            personID: id
+        )
+    }
+}
+
+public struct MeetingPeopleMergeRecommendation: Equatable, Sendable {
+    public let targetID: String
+    public let canonicalDisplayName: String
+
+    public init(targetID: String, canonicalDisplayName: String) {
+        self.targetID = targetID
+        self.canonicalDisplayName = canonicalDisplayName
     }
 }
 
@@ -731,8 +868,13 @@ public struct MeetingPeopleMerge: Identifiable, Sendable, Equatable {
     public let id: String
     public let targetName: String
     public let sourceName: String
-    public init(id: String, targetName: String, sourceName: String) {
-        self.id = id; self.targetName = targetName; self.sourceName = sourceName
+    public let isBatch: Bool
+
+    public init(id: String, targetName: String, sourceName: String, isBatch: Bool = false) {
+        self.id = id
+        self.targetName = targetName
+        self.sourceName = sourceName
+        self.isBatch = isBatch
     }
 }
 
@@ -754,17 +896,42 @@ public struct MeetingParticipantSuggestion: Identifiable, Codable, Sendable, Equ
     }
 }
 
+/// The vault file Muesli wrote for a meeting. `state` is `exported` or `pending_removal`.
+public struct MeetingExportRecord: Equatable, Sendable {
+    public let meetingID: Int64
+    public let path: String
+    public let state: String
+
+    public init(meetingID: Int64, path: String, state: String) {
+        self.meetingID = meetingID
+        self.path = path
+        self.state = state
+    }
+}
+
 public struct MeetingFolder: Identifiable, Codable, Sendable {
     public let id: Int64
     public var name: String
     public let parentID: Int64?
     public let createdAt: String
+    /// Meetings in a private folder, or in any of its subfolders, are private.
+    public let isPrivate: Bool
 
-    public init(id: Int64, name: String, parentID: Int64? = nil, createdAt: String) {
+    public init(id: Int64, name: String, parentID: Int64? = nil, createdAt: String, isPrivate: Bool = false) {
         self.id = id
         self.name = name
         self.parentID = parentID
         self.createdAt = createdAt
+        self.isPrivate = isPrivate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int64.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        parentID = try container.decodeIfPresent(Int64.self, forKey: .parentID)
+        createdAt = try container.decode(String.self, forKey: .createdAt)
+        isPrivate = try container.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
     }
 }
 
@@ -850,6 +1017,36 @@ public struct InsightsDailyActivity: Codable, Sendable, Equatable, Identifiable 
         self.words = words
         self.meetings = meetings
         self.meetingWords = meetingWords
+    }
+}
+
+/// The transcription engine another device (the iPhone app) reports in a synced record's
+/// `engineIdentifier`. The Mac stores it as the dictation's model attribution under `backend`.
+public enum SyncedEngine {
+    /// `transcription_backend` value for dictations whose engine was reported by another device.
+    public static let backend = "synced"
+
+    /// The reported identifier, or nil when absent. iOS writes "icloud" for records it imported
+    /// from iCloud itself, which names no engine.
+    public static func identifier(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty, trimmed != "icloud" else { return nil }
+        return trimmed
+    }
+
+    /// Mirrors the iOS app's `TranscriptionDisplayName`; unknown identifiers show as-is.
+    public static func displayName(for identifier: String) -> String {
+        switch identifier {
+        case "fluidaudio-parakeet-v3", "parakeet-v3": "Parakeet v3"
+        case "parakeet-tdt-ctc-110m": "Parakeet 110M"
+        case "parakeet-realtime-eou-120m": "Parakeet Realtime"
+        case "whisper-tiny-en": "Whisper Tiny"
+        case "whisper-small-en": "Whisper Small"
+        case "whisper-medium-en": "Whisper Medium"
+        case "whisper-large-turbo": "Whisper Turbo"
+        case "remote-custom-llm": "Remote (your server)"
+        default: identifier
+        }
     }
 }
 

@@ -12,6 +12,8 @@ public enum DictationStoreError: Error, LocalizedError {
     case peopleMergeUndoOrder
     case invalidSpeakerLabel
     case speakerLabelCollision
+    case invalidPersonField(String)
+    case personNotFound
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +27,10 @@ public enum DictationStoreError: Error, LocalizedError {
             return "These people changed. Refresh the list and try again."
         case .peopleMergeUndoOrder:
             return "Undo newer merges involving these people first."
+        case .invalidPersonField(let message):
+            return message
+        case .personNotFound:
+            return "This person could not be found."
         case .staleDictationTranscript:
             return "This dictation changed or was deleted before retranscription finished."
         case .staleParticipantSuggestion:
@@ -62,7 +68,7 @@ public final class DictationStore {
     }
 
     private let databaseURL: URL
-    private let readOnly: Bool
+    let readOnly: Bool
     private static let dictationColumns = """
     d.id, d.timestamp, d.duration_seconds, d.raw_text, d.app_context, d.word_count, d.source,
     d.target_app_name, d.target_app_bundle_id,
@@ -104,6 +110,7 @@ public final class DictationStore {
     }
 
     public func migrateIfNeeded() throws {
+        guard !readOnly else { return }
         let db = try openDatabase()
         defer { sqlite3_close(db) }
 
@@ -279,6 +286,17 @@ public final class DictationStore {
         """
         try exec(foldersSQL, db: db)
 
+        // Which vault file Muesli wrote for a meeting, so an update or a removal touches only that file.
+        // Deliberately no foreign key: the record must outlive the meeting row until the file is gone.
+        try exec("""
+        CREATE TABLE IF NOT EXISTS meeting_exports (
+            meeting_id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'exported',
+            updated_at REAL NOT NULL DEFAULT 0
+        );
+        """, db: db)
+
         if sqlite3_exec(db, "ALTER TABLE meetings ADD COLUMN folder_id INTEGER REFERENCES meeting_folders(id)", nil, nil, nil) != SQLITE_OK {
             // Column may already exist.
         }
@@ -347,7 +365,10 @@ public final class DictationStore {
             "ALTER TABLE meeting_participants ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'",
             "ALTER TABLE meeting_participants ADD COLUMN is_suppressed INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE meeting_participants ADD COLUMN person_id TEXT",
-            "ALTER TABLE meetings ADD COLUMN visual_context TEXT"
+            "ALTER TABLE meetings ADD COLUMN visual_context TEXT",
+            "ALTER TABLE meetings ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE meetings ADD COLUMN recording_pinned INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE meeting_folders ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0"
         ] {
             guard sqlite3_exec(db, sql, nil, nil, nil) != SQLITE_OK else { continue }
             // ADD COLUMN has no IF NOT EXISTS, so a duplicate column is the
@@ -388,7 +409,12 @@ public final class DictationStore {
         // A person is local and stable; source identifiers and email addresses are
         // provenance, not the identity itself. Backfill only exact source identities.
         try exec("""
-            CREATE TABLE IF NOT EXISTS meeting_people (id TEXT PRIMARY KEY, display_name TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS meeting_people (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                merged_into_id TEXT REFERENCES meeting_people(id) ON DELETE SET NULL,
+                display_name_is_manual INTEGER NOT NULL DEFAULT 0
+            );
             CREATE INDEX IF NOT EXISTS idx_meeting_people_name ON meeting_people(display_name COLLATE NOCASE, id);
             CREATE TABLE IF NOT EXISTS meeting_person_identifiers (
                 identifier TEXT PRIMARY KEY, person_id TEXT NOT NULL REFERENCES meeting_people(id));
@@ -397,19 +423,19 @@ public final class DictationStore {
             CREATE TABLE IF NOT EXISTS meeting_people_merges (
                 id TEXT PRIMARY KEY, target_id TEXT NOT NULL, source_id TEXT NOT NULL,
                 target_name TEXT NOT NULL, source_name TEXT NOT NULL, created_at REAL NOT NULL,
-                undone INTEGER NOT NULL DEFAULT 0);
+                undone INTEGER NOT NULL DEFAULT 0, batch_id TEXT);
             CREATE INDEX IF NOT EXISTS idx_meeting_people_merges_active ON meeting_people_merges(undone,created_at);
             CREATE TABLE IF NOT EXISTS meeting_people_merge_identifiers (
                 merge_id TEXT NOT NULL, identifier TEXT NOT NULL, PRIMARY KEY(merge_id,identifier));
             CREATE TABLE IF NOT EXISTS meeting_people_merge_emails (
                 merge_id TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE, source_identifier TEXT NOT NULL,
-                target_had INTEGER NOT NULL, PRIMARY KEY(merge_id,email,source_identifier));
+                target_had INTEGER NOT NULL, label TEXT, PRIMARY KEY(merge_id,email,source_identifier));
             CREATE TABLE IF NOT EXISTS meeting_people_merge_participants (
                 merge_id TEXT NOT NULL, meeting_id INTEGER NOT NULL, identifier TEXT NOT NULL,
                 PRIMARY KEY(merge_id,meeting_id,identifier));
             CREATE TABLE IF NOT EXISTS meeting_person_emails (
                 person_id TEXT NOT NULL REFERENCES meeting_people(id), email TEXT NOT NULL COLLATE NOCASE,
-                source_identifier TEXT NOT NULL, PRIMARY KEY(person_id, email, source_identifier));
+                source_identifier TEXT NOT NULL, label TEXT, PRIMARY KEY(person_id, email, source_identifier));
             CREATE INDEX IF NOT EXISTS idx_meeting_person_emails_email ON meeting_person_emails(email, person_id);
             CREATE INDEX IF NOT EXISTS idx_meeting_person_emails_source ON meeting_person_emails(source_identifier, person_id);
             CREATE INDEX IF NOT EXISTS idx_meeting_participants_person ON meeting_participants(person_id, meeting_id);
@@ -430,6 +456,11 @@ public final class DictationStore {
             AFTER UPDATE OF deleted_at ON meetings WHEN NEW.deleted_at IS NOT NULL
             BEGIN DELETE FROM meeting_speaker_attributions WHERE meeting_id = NEW.id; END;
             """, db: db)
+        try addColumnIfMissing(table: "meeting_people", column: "merged_into_id", definition: "TEXT REFERENCES meeting_people(id) ON DELETE SET NULL", db: db)
+        try addColumnIfMissing(table: "meeting_people", column: "display_name_is_manual", definition: "INTEGER NOT NULL DEFAULT 0", db: db)
+        try addColumnIfMissing(table: "meeting_person_emails", column: "label", definition: "TEXT", db: db)
+        try addColumnIfMissing(table: "meeting_people_merge_emails", column: "label", definition: "TEXT", db: db)
+        try addColumnIfMissing(table: "meeting_people_merges", column: "batch_id", definition: "TEXT", db: db)
         try MeetingChatSQL.transaction(db: db) {
             let migrated = try MeetingChatSQL.rows("SELECT 1 FROM local_migrations WHERE identifier='meeting_people_v1'", db: db) { _ in true }.first ?? false
             if !migrated {
@@ -437,7 +468,6 @@ public final class DictationStore {
                 try MeetingChatSQL.execute("INSERT INTO local_migrations VALUES('meeting_people_v1',strftime('%s','now'))", db: db)
             }
         }
-        try installMeetingPeopleSearch(db: db)
         // Migrate local development databases created by the superseded PR.
         _ = sqlite3_exec(
             db,
@@ -515,6 +545,10 @@ public final class DictationStore {
         let _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_meetings_sync_dirty ON meetings(updated_at DESC) WHERE sync_dirty = 1", nil, nil, nil)
         try migrateInsightsCache(db: db)
         try MeetingChatSQL.migrate(db: db)
+        try RecordingRetentionSchema.migrate(db: db)
+        try SpeakerIdentitySQL.migrate(db: db)
+        try migrateMeetingPeopleContactsAndSpeakers(db: db)
+        try FolderClassificationSQL.migrate(db: db)
         try MeetingVideoStore.migrate(db: db)
         try FeedbackCaptureStore.migrate(db: db)
         try migrateWordsBeforeCodeSwitchCache(db: db)
@@ -1801,7 +1835,7 @@ public final class DictationStore {
     }
 
     private func listFoldersInternal(db: OpaquePointer?) throws -> [MeetingFolder] {
-        let sql = "SELECT id, name, parent_id, created_at FROM meeting_folders ORDER BY id ASC"
+        let sql = "SELECT id, name, parent_id, created_at, is_private FROM meeting_folders ORDER BY id ASC"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             throw lastError(db)
@@ -1815,7 +1849,8 @@ public final class DictationStore {
                 id: sqlite3_column_int64(statement, 0),
                 name: stringColumn(statement, index: 1),
                 parentID: parentID,
-                createdAt: stringColumn(statement, index: 3)
+                createdAt: stringColumn(statement, index: 3),
+                isPrivate: sqlite3_column_int(statement, 4) != 0
             ))
         }
         return rows
@@ -2267,21 +2302,27 @@ public final class DictationStore {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf8.count <= 512 else { return [] }
-        if !text.isEmpty && !text.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) { return [] }
-        let match = text.isEmpty ? "" : "JOIN meeting_people_fts ON meeting_people_fts.rowid=person.rowid"
-        let predicate = text.isEmpty ? "" : "AND meeting_people_fts MATCH ?"
+        var matchQuery: String?
+        if !text.isEmpty {
+            guard let sanitized = Self.peopleFTSMatchQuery(for: text) else { return [] }
+            matchQuery = sanitized
+        }
+        let matchJoin = matchQuery == nil ? "" : """
+            JOIN meeting_people_fts_map ftsm ON ftsm.person_id = person.id
+            JOIN meeting_people_fts_v2 ON meeting_people_fts_v2.rowid = ftsm.fts_rowid
+            """
+        let predicate = matchQuery == nil ? "" : "AND meeting_people_fts_v2 MATCH ?"
         let sql = """
         SELECT person.id, person.display_name,
           (SELECT email FROM meeting_person_emails e WHERE e.person_id=person.id ORDER BY email LIMIT 1)
-        FROM meeting_people person \(match)
-        WHERE EXISTS (SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id
-            WHERE p.person_id=person.id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
+        FROM meeting_people person \(matchJoin)
+        WHERE person.merged_into_id IS NULL
+          AND \(Self.activeMeetingPersonVisibilitySQL)
           \(predicate)
         ORDER BY person.display_name COLLATE NOCASE, person.id LIMIT ?
         """
         var values: [MeetingChatSQL.Value] = []
-        if !text.isEmpty { values.append(.text("\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"*")) }
+        if let matchQuery { values.append(.text(matchQuery)) }
         values.append(.integer(Int64(max(1, min(limit, 100)))))
         return try MeetingChatSQL.rows(sql, values, db: db) { statement in
             let id = MeetingChatSQL.text(statement, 0)
@@ -2290,7 +2331,8 @@ public final class DictationStore {
         }
     }
 
-    /// Exact indexed source evidence only; never consider names or infer attendance.
+    /// Exact indexed source evidence and co-occurring same-name voice/participant pairs only;
+    /// never auto-merges without explicit user confirmation.
     public func duplicateMeetingPeople(limit: Int = 100) throws -> [DuplicateMeetingPeople] {
         let db = try openDatabase(); defer { sqlite3_close(db) }
         let sql = """
@@ -2298,6 +2340,8 @@ public final class DictationStore {
           SELECT DISTINCT a.person_id first_id, b.person_id second_id
           FROM meeting_person_emails a JOIN meeting_person_emails b
             ON a.email=b.email COLLATE NOCASE AND a.person_id<b.person_id
+          JOIN meeting_people pa ON pa.id=a.person_id AND pa.merged_into_id IS NULL
+          JOIN meeting_people pb ON pb.id=b.person_id AND pb.merged_into_id IS NULL
           WHERE EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=a.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
             AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=b.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
           LIMIT 100
@@ -2305,22 +2349,51 @@ public final class DictationStore {
           SELECT DISTINCT a.person_id first_id, b.person_id second_id
           FROM meeting_person_emails a JOIN meeting_person_emails b
             ON a.source_identifier=b.source_identifier AND a.person_id<b.person_id
+          JOIN meeting_people pa ON pa.id=a.person_id AND pa.merged_into_id IS NULL
+          JOIN meeting_people pb ON pb.id=b.person_id AND pb.merged_into_id IS NULL
           WHERE a.source_identifier LIKE 'contact:%'
             AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=a.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
             AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=b.person_id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
           LIMIT 100
+        ), voice_participant_matches AS (
+          SELECT DISTINCT CASE WHEN vp.id < pp.id THEN vp.id ELSE pp.id END AS first_id,
+                          CASE WHEN vp.id < pp.id THEN pp.id ELSE vp.id END AS second_id
+          FROM speaker_profiles sp
+          JOIN meeting_people vp ON vp.id = sp.person_id AND vp.merged_into_id IS NULL
+          JOIN meeting_people pp ON (pp.display_name = vp.display_name COLLATE NOCASE OR pp.display_name = sp.name COLLATE NOCASE) AND pp.merged_into_id IS NULL
+          WHERE vp.id != pp.id
+            AND (
+                EXISTS (SELECT 1 FROM speaker_voiceprints v WHERE v.profile_id = sp.id)
+                OR EXISTS (SELECT 1 FROM meeting_speakers ms JOIN meetings m ON m.id = ms.meeting_id WHERE ms.profile_id = sp.id AND m.deleted_at IS NULL)
+            )
+            AND EXISTS (
+                SELECT 1 FROM meeting_participants mp JOIN meetings m ON m.id = mp.meeting_id
+                WHERE mp.person_id = pp.id AND mp.is_suppressed = 0 AND m.deleted_at IS NULL
+            )
+          LIMIT 100
         ), candidates AS (
-          SELECT * FROM email_matches UNION SELECT * FROM contact_matches
+          SELECT * FROM email_matches
+          UNION SELECT * FROM contact_matches
+          UNION SELECT * FROM voice_participant_matches
         )
         SELECT a.id,a.display_name,b.id,b.display_name,COALESCE(
           (SELECT x.email FROM meeting_person_emails x JOIN meeting_person_emails y
             ON x.email=y.email COLLATE NOCASE WHERE x.person_id=a.id AND y.person_id=b.id LIMIT 1),
           (SELECT x.source_identifier FROM meeting_person_emails x JOIN meeting_person_emails y
             ON x.source_identifier=y.source_identifier WHERE x.person_id=a.id AND y.person_id=b.id
-              AND x.source_identifier LIKE 'contact:%' LIMIT 1))
+              AND x.source_identifier LIKE 'contact:%' LIMIT 1),
+          CASE WHEN EXISTS (
+            SELECT 1 FROM speaker_profiles sp
+            JOIN meeting_speakers ms ON ms.profile_id = sp.id
+            JOIN meeting_participants mp ON mp.meeting_id = ms.meeting_id
+            JOIN meetings m ON m.id = ms.meeting_id
+            WHERE m.deleted_at IS NULL AND mp.is_suppressed = 0
+              AND ((sp.person_id = a.id AND mp.person_id = b.id)
+                OR (sp.person_id = b.id AND mp.person_id = a.id))
+          ) THEN 'meeting_speaker_name'
+          ELSE 'voice_profile_name' END)
         FROM candidates c JOIN meeting_people a ON a.id=c.first_id JOIN meeting_people b ON b.id=c.second_id
-        WHERE EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=a.id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
-          AND EXISTS(SELECT 1 FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id WHERE p.person_id=b.id AND p.is_suppressed=0 AND m.deleted_at IS NULL)
+        WHERE a.merged_into_id IS NULL AND b.merged_into_id IS NULL
         GROUP BY a.id,b.id ORDER BY a.display_name COLLATE NOCASE,b.display_name COLLATE NOCASE,a.id,b.id LIMIT ?
         """
         return try MeetingChatSQL.rows(sql, [.integer(Int64(max(1,min(limit,100))))], db: db) { row in
@@ -2332,81 +2405,12 @@ public final class DictationStore {
 
     /// Caller must present the candidate and obtain explicit user confirmation.
     public func mergeMeetingPeople(targetID: String, sourceID: String) throws {
-        guard targetID != sourceID else { throw DictationStoreError.invalidPeopleMerge }
-        let db = try openDatabase(); defer { sqlite3_close(db) }
-        try MeetingChatSQL.transaction(db: db) {
-            let names = try MeetingChatSQL.rows("SELECT id,display_name FROM meeting_people WHERE id IN (?,?)", [.text(targetID),.text(sourceID)], db: db) { (MeetingChatSQL.text($0,0),MeetingChatSQL.text($0,1)) }
-            guard names.count == 2,
-                  let targetName = names.first(where: { $0.0 == targetID })?.1,
-                  let sourceName = names.first(where: { $0.0 == sourceID })?.1 else { throw DictationStoreError.invalidPeopleMerge }
-            let evidence = try MeetingChatSQL.rows("""
-              SELECT 1 FROM meeting_person_emails a JOIN meeting_person_emails b
-                ON (a.email=b.email COLLATE NOCASE OR (a.source_identifier=b.source_identifier AND a.source_identifier LIKE 'contact:%'))
-              WHERE a.person_id=? AND b.person_id=? LIMIT 1
-              """, [.text(targetID),.text(sourceID)], db: db) { _ in true }.first ?? false
-            let active = try MeetingChatSQL.rows("""
-                SELECT count(DISTINCT p.person_id) FROM meeting_participants p JOIN meetings m ON m.id=p.meeting_id
-                WHERE p.person_id IN (?,?) AND p.is_suppressed=0 AND m.deleted_at IS NULL
-                """, [.text(targetID),.text(sourceID)], db: db) { sqlite3_column_int($0,0) }.first ?? 0
-            guard evidence && active == 2 else { throw DictationStoreError.invalidPeopleMerge }
-            let id = UUID().uuidString
-            try MeetingChatSQL.execute("INSERT INTO meeting_people_merges(id,target_id,source_id,target_name,source_name,created_at) VALUES(?,?,?,?,?,?)", [.text(id),.text(targetID),.text(sourceID),.text(targetName),.text(sourceName),.real(Date().timeIntervalSince1970)], db: db)
-            try MeetingChatSQL.execute("INSERT INTO meeting_people_merge_identifiers SELECT ?,identifier FROM meeting_person_identifiers WHERE person_id=?", [.text(id),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("INSERT INTO meeting_people_merge_participants SELECT ?,meeting_id,participant_identifier FROM meeting_participants WHERE person_id=?", [.text(id),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("""
-              INSERT INTO meeting_people_merge_emails SELECT ?,s.email,s.source_identifier,
-                EXISTS(SELECT 1 FROM meeting_person_emails t WHERE t.person_id=? AND t.email=s.email COLLATE NOCASE AND t.source_identifier=s.source_identifier)
-              FROM meeting_person_emails s WHERE s.person_id=?
-              """, [.text(id),.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_participants SET person_id=? WHERE person_id=?", [.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_person_identifiers SET person_id=? WHERE person_id=?", [.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("INSERT OR IGNORE INTO meeting_person_emails SELECT ?,email,source_identifier FROM meeting_person_emails WHERE person_id=?", [.text(targetID),.text(sourceID)], db: db)
-            try MeetingChatSQL.execute("DELETE FROM meeting_person_emails WHERE person_id=?", [.text(sourceID)], db: db)
-        }
-    }
-
-    public func meetingPeopleMergeHistory(limit: Int = 100) throws -> [MeetingPeopleMerge] {
-        let db = try openDatabase(); defer { sqlite3_close(db) }
-        return try MeetingChatSQL.rows("SELECT id,target_name,source_name FROM meeting_people_merges WHERE undone=0 ORDER BY created_at DESC,rowid DESC LIMIT ?", [.integer(Int64(max(1,min(limit,100))))], db: db) {
-            MeetingPeopleMerge(id:MeetingChatSQL.text($0,0),targetName:MeetingChatSQL.text($0,1),sourceName:MeetingChatSQL.text($0,2))
-        }
-    }
-
-    public func undoMeetingPeopleMerge(id: String) throws {
-        let db = try openDatabase(); defer { sqlite3_close(db) }
-        try MeetingChatSQL.transaction(db: db) {
-            let merges = try MeetingChatSQL.rows("SELECT target_id,source_id,rowid FROM meeting_people_merges WHERE id=? AND undone=0", [.text(id)], db: db) { (MeetingChatSQL.text($0,0),MeetingChatSQL.text($0,1),sqlite3_column_int64($0,2)) }
-            guard let (target, source, sequence) = merges.first else { throw DictationStoreError.invalidPeopleMerge }
-            let later = try MeetingChatSQL.rows("SELECT 1 FROM meeting_people_merges WHERE undone=0 AND id!=? AND rowid>? AND (target_id IN (?,?) OR source_id IN (?,?)) LIMIT 1", [.text(id),.integer(sequence),.text(target),.text(source),.text(target),.text(source)], db: db) { _ in true }.first ?? false
-            guard !later else { throw DictationStoreError.peopleMergeUndoOrder }
-            try MeetingChatSQL.execute("""
-              UPDATE meeting_participants SET person_id=? WHERE person_id=? AND (
-                participant_identifier IN (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)
-                OR EXISTS(SELECT 1 FROM meeting_people_merge_participants x WHERE x.merge_id=? AND x.meeting_id=meeting_participants.meeting_id AND x.identifier=meeting_participants.participant_identifier))
-              """, [.text(source),.text(target),.text(id),.text(id)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_person_identifiers SET person_id=? WHERE person_id=? AND identifier IN (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)", [.text(source),.text(target),.text(id)], db: db)
-            try MeetingChatSQL.execute("""
-              INSERT OR IGNORE INTO meeting_person_emails SELECT ?,e.email,e.source_identifier FROM meeting_people_merge_emails e
-              WHERE e.merge_id=? AND EXISTS(SELECT 1 FROM meeting_person_emails t WHERE t.person_id=? AND t.email=e.email COLLATE NOCASE AND t.source_identifier=e.source_identifier)
-              """, [.text(source),.text(id),.text(target)], db: db)
-            try MeetingChatSQL.execute("""
-              DELETE FROM meeting_person_emails WHERE person_id=? AND EXISTS(SELECT 1 FROM meeting_people_merge_emails e
-                WHERE e.merge_id=? AND e.target_had=0 AND e.email=meeting_person_emails.email COLLATE NOCASE AND e.source_identifier=meeting_person_emails.source_identifier)
-              """, [.text(target),.text(id)], db: db)
-            // Addresses discovered after the merge inherit the ownership of
-            // the moved source identifier, so undo does not strand them.
-            try MeetingChatSQL.execute("""
-              INSERT OR IGNORE INTO meeting_person_emails SELECT ?,t.email,t.source_identifier FROM meeting_person_emails t
-              WHERE t.person_id=? AND t.source_identifier IN (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)
-              """, [.text(source),.text(target),.text(id)], db: db)
-            try MeetingChatSQL.execute("""
-              DELETE FROM meeting_person_emails WHERE person_id=? AND source_identifier IN
-                (SELECT identifier FROM meeting_people_merge_identifiers WHERE merge_id=?)
-                AND NOT EXISTS (SELECT 1 FROM meeting_people_merge_emails e WHERE e.merge_id=? AND e.target_had=1
-                  AND e.email=meeting_person_emails.email COLLATE NOCASE AND e.source_identifier=meeting_person_emails.source_identifier)
-              """, [.text(target),.text(id),.text(id)], db: db)
-            try MeetingChatSQL.execute("UPDATE meeting_people_merges SET undone=1 WHERE id=?", [.text(id)], db: db)
-        }
+        _ = try mergeMeetingPeople(
+            targetID: targetID,
+            sourceIDs: [sourceID],
+            canonicalDisplayName: nil,
+            requireEvidence: true
+        )
     }
 
     /// Permanently deletes a local person from Muesli's People Rolodex (`meeting_people`),
@@ -2499,12 +2503,22 @@ public final class DictationStore {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
         let sql = """
-        WITH matches AS (
-            SELECT DISTINCT p.meeting_id, own.person_id AS person, person.display_name
-            FROM meeting_participants own
-            JOIN meeting_participants p ON p.person_id = own.person_id
+        WITH membership AS (
+            SELECT meeting_id, person_id
+            FROM meeting_participants
+            WHERE is_suppressed = 0 AND person_id IS NOT NULL
+            UNION
+            SELECT ms.meeting_id, sp.person_id
+            FROM meeting_speakers ms
+            JOIN speaker_profiles sp ON sp.id = ms.profile_id
+            WHERE sp.person_id IS NOT NULL
+        ),
+        matches AS (
+            SELECT DISTINCT other.meeting_id, own.person_id AS person, person.display_name
+            FROM membership own
+            JOIN membership other ON other.person_id = own.person_id
             JOIN meeting_people person ON person.id = own.person_id
-            WHERE own.meeting_id = ?1 AND own.is_suppressed = 0 AND p.is_suppressed = 0 AND p.meeting_id != ?1
+            WHERE own.meeting_id = ?1 AND other.meeting_id != ?1 AND person.merged_into_id IS NULL
         )
         SELECT m.id, m.title, m.start_time, group_concat(matches.display_name, char(10))
         FROM matches JOIN meetings m ON m.id = matches.meeting_id
@@ -2818,49 +2832,28 @@ public final class DictationStore {
         try participants.map { participant in
             let participantIdentifier = participant.participantIdentifier
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayName = participant.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sanitizedEmail = participant.emailAddress.flatMap {
+                let cleaned = Self.stripUnsupportedControlScalars($0, maxBytes: 254).lowercased()
+                return cleaned.isEmpty ? nil : cleaned
+            }
+            let sanitizedEmails = participant.emailAddresses.compactMap {
+                let cleaned = Self.stripUnsupportedControlScalars($0, maxBytes: 254).lowercased()
+                return cleaned.isEmpty ? nil : cleaned
+            }
+            let strippedName = Self.stripUnsupportedControlScalars(participant.displayName, maxBytes: 256)
+            let displayName = strippedName.isEmpty ? (sanitizedEmail ?? "") : strippedName
             guard !participantIdentifier.isEmpty, !displayName.isEmpty else {
                 throw DictationStoreError.invalidParticipantIdentifier
             }
             return MeetingParticipantDraft(
                 participantIdentifier: participantIdentifier,
                 displayName: displayName,
-                emailAddress: participant.emailAddress,
-                emailAddresses: participant.emailAddresses, personID: participant.personID
+                emailAddress: sanitizedEmail,
+                emailAddresses: sanitizedEmails,
+                phoneNumbers: participant.phoneNumbers,
+                aliases: participant.aliases,
+                personID: participant.personID
             )
-        }
-    }
-
-    private func installMeetingPeopleSearch(db: OpaquePointer?) throws {
-        try exec("""
-        CREATE VIRTUAL TABLE IF NOT EXISTS meeting_people_fts USING fts5(name, emails, prefix='2 3 4');
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_insert AFTER INSERT ON meeting_people BEGIN
-          INSERT INTO meeting_people_fts(rowid,name,emails) VALUES(new.rowid,new.display_name,'');
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_update AFTER UPDATE OF display_name ON meeting_people BEGIN
-          UPDATE meeting_people_fts SET name=new.display_name WHERE rowid=new.rowid;
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_delete AFTER DELETE ON meeting_people BEGIN
-          DELETE FROM meeting_people_fts WHERE rowid=old.rowid;
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_email_insert AFTER INSERT ON meeting_person_emails BEGIN
-          UPDATE meeting_people_fts SET emails=COALESCE((SELECT group_concat(email,' ') FROM meeting_person_emails WHERE person_id=new.person_id),'')
-          WHERE rowid=(SELECT rowid FROM meeting_people WHERE id=new.person_id);
-        END;
-        CREATE TRIGGER IF NOT EXISTS meeting_people_fts_email_delete AFTER DELETE ON meeting_person_emails BEGIN
-          UPDATE meeting_people_fts SET emails=COALESCE((SELECT group_concat(email,' ') FROM meeting_person_emails WHERE person_id=old.person_id),'')
-          WHERE rowid=(SELECT rowid FROM meeting_people WHERE id=old.person_id);
-        END;
-        """, db: db)
-        try MeetingChatSQL.transaction(db: db) {
-            let indexed = try MeetingChatSQL.rows("SELECT 1 FROM local_migrations WHERE identifier='meeting_people_fts_v1'", db: db) { _ in true }.first ?? false
-            if !indexed {
-                try exec("""
-                  INSERT INTO meeting_people_fts(rowid,name,emails)
-                    SELECT p.rowid,p.display_name,COALESCE((SELECT group_concat(e.email,' ') FROM meeting_person_emails e WHERE e.person_id=p.id),'') FROM meeting_people p;
-                  INSERT INTO local_migrations VALUES('meeting_people_fts_v1',strftime('%s','now'));
-                  """, db: db)
-            }
         }
     }
 
@@ -2882,7 +2875,7 @@ public final class DictationStore {
         let existing = try MeetingChatSQL.rows("SELECT person_id FROM meeting_person_identifiers WHERE identifier=?", [.text(identifier)], db: db) { MeetingChatSQL.text($0, 0) }.first
         let requested = participant.personID.flatMap { $0.isEmpty ? nil : $0 }
         let requestedExists = try requested.map { id in
-            try !MeetingChatSQL.rows("SELECT id FROM meeting_people WHERE id=?", [.text(id)], db: db) { MeetingChatSQL.text($0, 0) }.isEmpty
+            try !MeetingChatSQL.rows("SELECT id FROM meeting_people WHERE id=? AND merged_into_id IS NULL", [.text(id)], db: db) { MeetingChatSQL.text($0, 0) }.isEmpty
         } ?? false
         let emails = Set((participant.emailAddresses + [participant.emailAddress].compactMap { $0 }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
         let isContact = identifier.hasPrefix("contact:")
@@ -2892,30 +2885,52 @@ public final class DictationStore {
         try MeetingChatSQL.execute("INSERT OR IGNORE INTO meeting_person_identifiers(identifier,person_id) VALUES(?,?)", [.text(identifier), .text(id)], db: db)
         if isContact {
             try MeetingChatSQL.execute("""
-              UPDATE meeting_people SET display_name=? WHERE id=? AND NOT EXISTS (
+              UPDATE meeting_people SET display_name=? WHERE id=? AND display_name_is_manual=0 AND NOT EXISTS (
                 SELECT 1 FROM meeting_people_merges m JOIN meeting_people_merge_identifiers i ON i.merge_id=m.id
                 WHERE m.undone=0 AND m.target_id=? AND i.identifier=?)
               """, [.text(participant.displayName), .text(id), .text(id), .text(identifier)], db: db)
             try MeetingChatSQL.execute("""
-              UPDATE meeting_people SET display_name=? WHERE id=(
+              UPDATE meeting_people SET display_name=? WHERE display_name_is_manual=0 AND id=(
                 SELECT m.source_id FROM meeting_people_merges m JOIN meeting_people_merge_identifiers i ON i.merge_id=m.id
                 WHERE m.undone=0 AND i.identifier=? ORDER BY m.rowid LIMIT 1)
               """, [.text(participant.displayName), .text(identifier)], db: db)
         } else if source == .calendar {
-            // Calendar-only identities can follow attendee edits. A contact or
-            // a confirmed merge owns the canonical name and must not be overwritten.
+            // Calendar-only identities can follow attendee edits. A contact,
+            // manual rename, or confirmed merge owns the canonical name and must not be overwritten.
             try MeetingChatSQL.execute("""
-              UPDATE meeting_people SET display_name=? WHERE id=?
+              UPDATE meeting_people SET display_name=? WHERE id=? AND display_name_is_manual=0
                 AND NOT EXISTS (SELECT 1 FROM meeting_person_identifiers i
                                 WHERE i.person_id=? AND i.identifier NOT LIKE 'calendar:%' AND i.identifier NOT LIKE 'email:%')
                 AND NOT EXISTS (SELECT 1 FROM meeting_participants p
                                 WHERE p.person_id=? AND p.source='manual' AND p.is_suppressed = 0)
                 AND NOT EXISTS (SELECT 1 FROM meeting_people_merges m
                                 WHERE m.undone=0 AND m.target_id=?)
-              """, [.text(participant.displayName), .text(id), .text(id), .text(id), .text(id)], db: db)
+                AND NOT EXISTS (SELECT 1 FROM speaker_profiles sp
+                                WHERE sp.person_id=?)
+              """, [.text(participant.displayName), .text(id), .text(id), .text(id), .text(id), .text(id)], db: db)
         }
         for email in emails {
             try MeetingChatSQL.execute("INSERT OR IGNORE INTO meeting_person_emails(person_id,email,source_identifier) VALUES(?,?,?)", [.text(id), .text(email), .text(identifier)], db: db)
+        }
+        for phone in participant.phoneNumbers {
+            if let parsed = Self.normalizePhoneNumber(phone.displayPhone) {
+                let label = try? Self.sanitizeOptionalLabel(phone.label)
+                try MeetingChatSQL.execute(
+                    "INSERT OR IGNORE INTO meeting_person_phones(person_id,normalized_phone,display_phone,label,source_identifier) VALUES(?,?,?,?,?)",
+                    [.text(id), .text(parsed.normalized), .text(parsed.display), label.map { .text($0) } ?? .null, .text(identifier)],
+                    db: db
+                )
+            }
+        }
+        for rawAlias in participant.aliases {
+            if let alias = try? Self.sanitizePersonField(rawAlias, maxBytes: 256),
+               alias.caseInsensitiveCompare(participant.displayName) != .orderedSame {
+                try MeetingChatSQL.execute(
+                    "INSERT OR IGNORE INTO meeting_person_aliases(person_id,alias,source_identifier) VALUES(?,?,?)",
+                    [.text(id), .text(alias), .text(identifier)],
+                    db: db
+                )
+            }
         }
         return id
     }
@@ -3112,16 +3127,26 @@ public final class DictationStore {
         selectedTemplatePrompt: String? = nil,
         folderID: Int64? = nil,
         followUpToID: Int64? = nil,
-        calendarOccurrence: CalendarOccurrenceReference? = nil
+        calendarOccurrence: CalendarOccurrenceReference? = nil,
+        isPrivate: Bool = false
     ) throws -> Int64 {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
         let followUpRecordName = try followUpToID.flatMap { try meetingCloudRecordName(id: $0, db: db) }
+        var effectivePrivate = isPrivate
+        if !effectivePrivate, let followUpToID {
+            if try isMeetingDirectlyPrivate(id: followUpToID, db: db) {
+                effectivePrivate = true
+            } else if try isMeetingPrivate(id: followUpToID, db: db),
+                      !(try folderID.map { try isFolderPrivate(id: $0, db: db) } ?? false) {
+                effectivePrivate = true
+            }
+        }
 
         let sql = """
         INSERT INTO meetings
-        (title, calendar_event_id, start_time, end_time, duration_seconds, raw_transcript, formatted_notes, mic_audio_path, system_audio_path, saved_recording_path, meeting_status, manual_notes, word_count, selected_template_id, selected_template_name, selected_template_kind, selected_template_prompt, source, updated_at, sync_dirty, folder_id, follow_up_to_id, follow_up_to_record_name, calendar_occurrence_key, calendar_source, calendar_id, calendar_series_id, calendar_occurrence_start, notes_layout_version)
-        VALUES (?, ?, ?, NULL, 0, '', '', NULL, NULL, NULL, ?, '', 0, ?, ?, ?, ?, 'meeting', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        (title, calendar_event_id, start_time, end_time, duration_seconds, raw_transcript, formatted_notes, mic_audio_path, system_audio_path, saved_recording_path, meeting_status, manual_notes, word_count, selected_template_id, selected_template_name, selected_template_kind, selected_template_prompt, source, updated_at, sync_dirty, folder_id, follow_up_to_id, follow_up_to_record_name, calendar_occurrence_key, calendar_source, calendar_id, calendar_series_id, calendar_occurrence_start, notes_layout_version, is_private)
+        VALUES (?, ?, ?, NULL, 0, '', '', NULL, NULL, NULL, ?, '', 0, ?, ?, ?, ?, 'meeting', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
@@ -3159,6 +3184,7 @@ public final class DictationStore {
         } else {
             sqlite3_bind_null(statement, 17)
         }
+        sqlite3_bind_int(statement, 18, effectivePrivate ? 1 : 0)
 
         guard try GlobalSearchIndex.stepSourceWrite(statement) == SQLITE_DONE else {
             throw lastError(db)
@@ -4010,11 +4036,13 @@ public final class DictationStore {
         return result
     }
 
-    /// Reads attribution in the same SQLite snapshot as the cached totals. Old and
-    /// remotely synced records remain explicitly unattributed; never infer a model.
+    /// Reads attribution in the same SQLite snapshot as the cached totals. Old records and
+    /// synced records whose device reported no engine remain unattributed; never infer a model.
     private func insightsUsage(db: OpaquePointer?, sinceDay: String?, byModel: Bool) throws -> [InsightsUsage] {
         let key = byModel
-            ? "CASE WHEN NULLIF(TRIM(d.transcription_model), '') IS NULL THEN 'unknown' ELSE COALESCE(d.transcription_backend, '') || ':' || d.transcription_model || CASE WHEN NULLIF(d.transcription_endpoint, '') IS NULL THEN '' ELSE ':' || d.transcription_endpoint END END"
+            // Synced engines group by display name: iOS reports aliases ("parakeet-v3",
+            // "fluidaudio-parakeet-v3") for one engine.
+            ? "CASE WHEN NULLIF(TRIM(d.transcription_model), '') IS NULL THEN 'unknown' WHEN d.transcription_backend = '\(SyncedEngine.backend)' THEN '\(SyncedEngine.backend):' || COALESCE(NULLIF(TRIM(d.transcription_model_name), ''), d.transcription_model) ELSE COALESCE(d.transcription_backend, '') || ':' || d.transcription_model || CASE WHEN NULLIF(d.transcription_endpoint, '') IS NULL THEN '' ELSE ':' || d.transcription_endpoint END END"
             : "CASE WHEN NULLIF(TRIM(d.target_app_bundle_id), '') IS NOT NULL THEN 'bundle:' || TRIM(d.target_app_bundle_id) WHEN NULLIF(TRIM(d.target_app_name), '') IS NOT NULL THEN 'name:' || LOWER(TRIM(d.target_app_name)) ELSE 'unknown' END"
         let name = byModel
             ? "COALESCE(NULLIF(TRIM(d.transcription_model_name), ''), NULLIF(TRIM(d.transcription_model), ''), 'Not recorded')"
@@ -4133,6 +4161,7 @@ public final class DictationStore {
             try deleteLiveTranscriptCheckpoints(meetingID: id, db: db)
             try deleteMeetingParticipants(meetingID: id, db: db)
             try deleteMeetingSpeakerAttributions(meetingID: id, db: db)
+            try SpeakerIdentitySQL.deleteMeetingSpeakers(meetingID: id, db: db)
             let sql = """
             UPDATE meetings
             SET title = 'Deleted Meeting',
@@ -4297,18 +4326,29 @@ public final class DictationStore {
         try exec("BEGIN IMMEDIATE", db: db)
         defer { _ = sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
         try MeetingChatSQL.clear(db: db)
+        try FolderClassificationSQL.clear(db: db)
         try exec("DELETE FROM meeting_resume_snapshots", db: db)
         try exec("DELETE FROM meeting_transcript_checkpoints", db: db)
         try exec("DELETE FROM meeting_participant_suggestions", db: db)
         try exec("DELETE FROM meeting_speaker_attributions", db: db)
         try exec("DELETE FROM meeting_participants", db: db)
+        try exec("DELETE FROM meeting_people_merge_speaker_profiles", db: db)
+        try exec("DELETE FROM meeting_people_merge_aliases", db: db)
+        try exec("DELETE FROM meeting_people_merge_phones", db: db)
         try exec("DELETE FROM meeting_people_merge_participants", db: db)
         try exec("DELETE FROM meeting_people_merge_emails", db: db)
         try exec("DELETE FROM meeting_people_merge_identifiers", db: db)
         try exec("DELETE FROM meeting_people_merges", db: db)
+        try exec("DELETE FROM meeting_people_merge_batches", db: db)
+        try exec("DELETE FROM meeting_person_aliases", db: db)
+        try exec("DELETE FROM meeting_person_phones", db: db)
         try exec("DELETE FROM meeting_person_emails", db: db)
         try exec("DELETE FROM meeting_person_identifiers", db: db)
-        try exec("DELETE FROM meeting_people", db: db)
+        try SpeakerIdentitySQL.deleteMeetingSpeakers(meetingID: nil, db: db)
+        // Prune 0-voiceprint speaker profiles so forgotten/empty voice rows do not survive clearMeetings().
+        try exec("DELETE FROM speaker_profiles WHERE NOT EXISTS (SELECT 1 FROM speaker_voiceprints v WHERE v.profile_id = speaker_profiles.id)", db: db)
+        try exec("UPDATE meeting_people SET merged_into_id = NULL", db: db)
+        try exec("DELETE FROM meeting_people WHERE id NOT IN (SELECT person_id FROM speaker_profiles WHERE person_id IS NOT NULL)", db: db)
         try exec(
             """
             UPDATE meetings
@@ -5818,6 +5858,8 @@ public final class DictationStore {
         guard sqlite3_changes(db) > 0 else {
             throw DictationStoreError.meetingNotFound(id: id)
         }
+        // Retranscription relabels speakers; old centroids no longer match the labels.
+        try SpeakerIdentitySQL.deleteMeetingSpeakers(meetingID: id, db: db)
     }
 
     public func updateMeetingTitle(id: Int64, title: String) throws {
@@ -5892,104 +5934,93 @@ public final class DictationStore {
     }
 
     public func deleteFolder(id: Int64) throws {
-        let db = try openDatabase()
-        defer { sqlite3_close(db) }
-        guard sqlite3_exec(db, "BEGIN TRANSACTION", nil, nil, nil) == SQLITE_OK else {
+        try resyncingPrivacyChanges { db in try deleteFolder(id: id, db: db) }
+    }
+
+    private func deleteFolder(id: Int64, db: OpaquePointer?) throws {
+        // Look up the deleted folder's parent so children can be reparented.
+        var parentID: Int64?
+        var pStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT parent_id FROM meeting_folders WHERE id = ?", -1, &pStmt, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(pStmt) }
+        sqlite3_bind_int64(pStmt, 1, id)
+        if sqlite3_step(pStmt) == SQLITE_ROW, sqlite3_column_type(pStmt, 0) != SQLITE_NULL {
+            parentID = sqlite3_column_int64(pStmt, 0)
+        }
+
+        var childIDs: [Int64] = []
+        var childStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM meeting_folders WHERE parent_id = ?", -1, &childStmt, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        sqlite3_bind_int64(childStmt, 1, id)
+        while sqlite3_step(childStmt) == SQLITE_ROW {
+            childIDs.append(sqlite3_column_int64(childStmt, 0))
+        }
+        sqlite3_finalize(childStmt)
+
+        func folderExists(_ folderID: Int64) throws -> Bool {
+            var existsStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT 1 FROM meeting_folders WHERE id = ? LIMIT 1", -1, &existsStmt, nil) == SQLITE_OK else {
+                throw lastError(db)
+            }
+            defer { sqlite3_finalize(existsStmt) }
+            sqlite3_bind_int64(existsStmt, 1, folderID)
+            return sqlite3_step(existsStmt) == SQLITE_ROW
+        }
+
+        func safeReplacementParent(for childID: Int64) throws -> Int64? {
+            guard let parentID,
+                  parentID != id,
+                  parentID != childID,
+                  try folderExists(parentID)
+            else {
+                return nil
+            }
+            let descendants = try descendantFolderIDs(of: childID, db: db)
+            return descendants.contains(parentID) ? nil : parentID
+        }
+
+        var reparentStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "UPDATE meeting_folders SET parent_id = ? WHERE id = ?", -1, &reparentStmt, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(reparentStmt) }
+        for childID in childIDs where childID != id {
+            sqlite3_reset(reparentStmt)
+            sqlite3_clear_bindings(reparentStmt)
+            if let replacementParent = try safeReplacementParent(for: childID) {
+                sqlite3_bind_int64(reparentStmt, 1, replacementParent)
+            } else {
+                sqlite3_bind_null(reparentStmt, 1)
+            }
+            sqlite3_bind_int64(reparentStmt, 2, childID)
+            guard try GlobalSearchIndex.stepSourceWrite(reparentStmt) == SQLITE_DONE else {
+                throw lastError(db)
+            }
+        }
+
+        // Move meetings in deleted folder to unfiled.
+        var s1: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "UPDATE meetings SET folder_id = NULL WHERE folder_id = ?", -1, &s1, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(s1) }
+        sqlite3_bind_int64(s1, 1, id)
+        guard try GlobalSearchIndex.stepSourceWrite(s1) == SQLITE_DONE else {
             throw lastError(db)
         }
 
-        do {
-            // Look up the deleted folder's parent so children can be reparented.
-            var parentID: Int64?
-            var pStmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "SELECT parent_id FROM meeting_folders WHERE id = ?", -1, &pStmt, nil) == SQLITE_OK else {
-                throw lastError(db)
-            }
-            defer { sqlite3_finalize(pStmt) }
-            sqlite3_bind_int64(pStmt, 1, id)
-            if sqlite3_step(pStmt) == SQLITE_ROW, sqlite3_column_type(pStmt, 0) != SQLITE_NULL {
-                parentID = sqlite3_column_int64(pStmt, 0)
-            }
-
-            var childIDs: [Int64] = []
-            var childStmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "SELECT id FROM meeting_folders WHERE parent_id = ?", -1, &childStmt, nil) == SQLITE_OK else {
-                throw lastError(db)
-            }
-            sqlite3_bind_int64(childStmt, 1, id)
-            while sqlite3_step(childStmt) == SQLITE_ROW {
-                childIDs.append(sqlite3_column_int64(childStmt, 0))
-            }
-            sqlite3_finalize(childStmt)
-
-            func folderExists(_ folderID: Int64) throws -> Bool {
-                var existsStmt: OpaquePointer?
-                guard sqlite3_prepare_v2(db, "SELECT 1 FROM meeting_folders WHERE id = ? LIMIT 1", -1, &existsStmt, nil) == SQLITE_OK else {
-                    throw lastError(db)
-                }
-                defer { sqlite3_finalize(existsStmt) }
-                sqlite3_bind_int64(existsStmt, 1, folderID)
-                return sqlite3_step(existsStmt) == SQLITE_ROW
-            }
-
-            func safeReplacementParent(for childID: Int64) throws -> Int64? {
-                guard let parentID,
-                      parentID != id,
-                      parentID != childID,
-                      try folderExists(parentID)
-                else {
-                    return nil
-                }
-                let descendants = try descendantFolderIDs(of: childID, db: db)
-                return descendants.contains(parentID) ? nil : parentID
-            }
-
-            var reparentStmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "UPDATE meeting_folders SET parent_id = ? WHERE id = ?", -1, &reparentStmt, nil) == SQLITE_OK else {
-                throw lastError(db)
-            }
-            defer { sqlite3_finalize(reparentStmt) }
-            for childID in childIDs where childID != id {
-                sqlite3_reset(reparentStmt)
-                sqlite3_clear_bindings(reparentStmt)
-                if let replacementParent = try safeReplacementParent(for: childID) {
-                    sqlite3_bind_int64(reparentStmt, 1, replacementParent)
-                } else {
-                    sqlite3_bind_null(reparentStmt, 1)
-                }
-                sqlite3_bind_int64(reparentStmt, 2, childID)
-                guard try GlobalSearchIndex.stepSourceWrite(reparentStmt) == SQLITE_DONE else {
-                    throw lastError(db)
-                }
-            }
-
-            // Move meetings in deleted folder to unfiled.
-            var s1: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "UPDATE meetings SET folder_id = NULL WHERE folder_id = ?", -1, &s1, nil) == SQLITE_OK else {
-                throw lastError(db)
-            }
-            defer { sqlite3_finalize(s1) }
-            sqlite3_bind_int64(s1, 1, id)
-            guard try GlobalSearchIndex.stepSourceWrite(s1) == SQLITE_DONE else {
-                throw lastError(db)
-            }
-
-            var s2: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "DELETE FROM meeting_folders WHERE id = ?", -1, &s2, nil) == SQLITE_OK else {
-                throw lastError(db)
-            }
-            defer { sqlite3_finalize(s2) }
-            sqlite3_bind_int64(s2, 1, id)
-            guard try GlobalSearchIndex.stepSourceWrite(s2) == SQLITE_DONE else {
-                throw lastError(db)
-            }
-
-            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
-                throw lastError(db)
-            }
-        } catch {
-            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
-            throw error
+        var s2: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "DELETE FROM meeting_folders WHERE id = ?", -1, &s2, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(s2) }
+        sqlite3_bind_int64(s2, 1, id)
+        guard try GlobalSearchIndex.stepSourceWrite(s2) == SQLITE_DONE else {
+            throw lastError(db)
         }
     }
 
@@ -6000,8 +6031,10 @@ public final class DictationStore {
     }
 
     public func moveMeeting(id: Int64, toFolder folderID: Int64?) throws {
-        let db = try openDatabase()
-        defer { sqlite3_close(db) }
+        try resyncingPrivacyChanges { db in try moveMeeting(id: id, toFolder: folderID, db: db) }
+    }
+
+    private func moveMeeting(id: Int64, toFolder folderID: Int64?, db: OpaquePointer?) throws {
         let sql = "UPDATE meetings SET folder_id = ? WHERE id = ?"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
@@ -6019,9 +6052,468 @@ public final class DictationStore {
         }
     }
 
-    public func moveFolder(id: Int64, toParent newParentID: Int64?) throws {
+    // MARK: - Private meetings
+
+    /// Marks a folder private. Every meeting in it or in a subfolder becomes private.
+    public func setFolderPrivate(id: Int64, isPrivate: Bool) throws {
+        try setPrivateFlag(table: "meeting_folders", id: id, isPrivate: isPrivate)
+    }
+
+    /// Marks one meeting private regardless of the folder it sits in.
+    public func setMeetingPrivate(id: Int64, isPrivate: Bool) throws {
+        try setPrivateFlag(table: "meetings", id: id, isPrivate: isPrivate)
+    }
+
+    /// A meeting is private when it is flagged itself or sits under a flagged folder.
+    /// Unknown ids are not private. This is the only place that answers the question.
+    public func isMeetingPrivate(id: Int64) throws -> Bool {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
+        return try isMeetingPrivate(id: id, db: db)
+    }
+
+    private func isMeetingPrivate(id: Int64, db: OpaquePointer?) throws -> Bool {
+        let sql = """
+        WITH RECURSIVE ancestors(id) AS (
+            SELECT folder_id FROM meetings WHERE id = ?1 AND folder_id IS NOT NULL
+            UNION
+            SELECT f.parent_id FROM meeting_folders f
+            JOIN ancestors a ON f.id = a.id
+            WHERE f.parent_id IS NOT NULL
+        )
+        SELECT EXISTS(SELECT 1 FROM meetings WHERE id = ?1 AND is_private = 1)
+            OR EXISTS(SELECT 1 FROM meeting_folders WHERE is_private = 1 AND id IN (SELECT id FROM ancestors))
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw lastError(db)
+        }
+        return sqlite3_column_int(statement, 0) != 0
+    }
+
+    /// Whether `id` or any ancestor folder is private.
+    public func isFolderPrivate(id: Int64) throws -> Bool {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        return try isFolderPrivate(id: id, db: db)
+    }
+
+    private func isFolderPrivate(id: Int64, db: OpaquePointer?) throws -> Bool {
+        let sql = """
+        WITH RECURSIVE ancestors(id) AS (
+            SELECT ?1
+            UNION
+            SELECT f.parent_id FROM meeting_folders f
+            JOIN ancestors a ON f.id = a.id
+            WHERE f.parent_id IS NOT NULL
+        )
+        SELECT EXISTS(SELECT 1 FROM meeting_folders WHERE is_private = 1 AND id IN (SELECT id FROM ancestors))
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw lastError(db)
+        }
+        return sqlite3_column_int(statement, 0) != 0
+    }
+
+    public func isMeetingDirectlyPrivate(id: Int64) throws -> Bool {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        return try isMeetingDirectlyPrivate(id: id, db: db)
+    }
+
+    private func isMeetingDirectlyPrivate(id: Int64, db: OpaquePointer?) throws -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT EXISTS(SELECT 1 FROM meetings WHERE id = ?1 AND is_private = 1)", -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw lastError(db)
+        }
+        return sqlite3_column_int(statement, 0) != 0
+    }
+
+    /// Every folder id that is private itself or descends from a private folder.
+    public func privateFolderIDs() throws -> Set<Int64> {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        return try privateFolderIDs(db: db)
+    }
+
+    private func privateFolderIDs(db: OpaquePointer?) throws -> Set<Int64> {
+        let sql = """
+        WITH RECURSIVE private_folders(id) AS (
+            SELECT id FROM meeting_folders WHERE is_private = 1
+            UNION
+            SELECT f.id FROM meeting_folders f
+            JOIN private_folders p ON f.parent_id = p.id
+        )
+        SELECT id FROM private_folders
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        var ids: Set<Int64> = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            ids.insert(sqlite3_column_int64(statement, 0))
+        }
+        return ids
+    }
+
+    /// Saved Ask Meetings session UUIDs whose scope, attachments, rolling summary,
+    /// or evidence/history dependencies touch any private meeting or private folder.
+    public func privateChatSessionIDs() throws -> Set<String> {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        return try privateChatSessionIDs(db: db)
+    }
+
+    private func privateChatSessionIDs(db: OpaquePointer?) throws -> Set<String> {
+        func tableExists(_ name: String) throws -> Bool {
+            var s: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", -1, &s, nil) == SQLITE_OK else {
+                throw lastError(db)
+            }
+            defer { sqlite3_finalize(s) }
+            sqlite3_bind_text(s, 1, (name as NSString).utf8String, -1, nil)
+            let status = sqlite3_step(s)
+            guard status == SQLITE_ROW || status == SQLITE_DONE else { throw lastError(db) }
+            return status == SQLITE_ROW
+        }
+        guard try tableExists("meeting_chat_sessions") else { return [] }
+        let privateMeetings = try privateMeetingIDs(db: db)
+        let privateFolders = try privateFolderIDs(db: db)
+        var result: Set<String> = []
+
+        // 1. Sessions linked directly to a private meeting (anchor or selected) or via turn dependencies.
+        if !privateMeetings.isEmpty {
+            if try tableExists("meeting_chat_session_meetings") {
+                var s: OpaquePointer?
+                guard sqlite3_prepare_v2(db, "SELECT DISTINCT session_id, meeting_id FROM meeting_chat_session_meetings", -1, &s, nil) == SQLITE_OK else {
+                    throw lastError(db)
+                }
+                defer { sqlite3_finalize(s) }
+                while sqlite3_step(s) == SQLITE_ROW {
+                    if privateMeetings.contains(sqlite3_column_int64(s, 1)),
+                       let sid = sqlite3_column_text(s, 0).map({ String(cString: $0) }) {
+                        result.insert(sid)
+                    }
+                }
+            }
+            if try tableExists("meeting_chat_turns"), try tableExists("meeting_chat_dependencies") {
+                var s: OpaquePointer?
+                guard sqlite3_prepare_v2(db, "SELECT DISTINCT t.session_id, d.meeting_id FROM meeting_chat_dependencies d JOIN meeting_chat_turns t ON t.id = d.turn_id", -1, &s, nil) == SQLITE_OK else {
+                    throw lastError(db)
+                }
+                defer { sqlite3_finalize(s) }
+                while sqlite3_step(s) == SQLITE_ROW {
+                    if privateMeetings.contains(sqlite3_column_int64(s, 1)),
+                       let sid = sqlite3_column_text(s, 0).map({ String(cString: $0) }) {
+                        result.insert(sid)
+                    }
+                }
+            }
+        }
+
+        // 2. Sessions whose stored scope or rolling summary references a private meeting or folder.
+        var sessionStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id, body FROM meeting_chat_sessions", -1, &sessionStmt, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(sessionStmt) }
+        while sqlite3_step(sessionStmt) == SQLITE_ROW {
+            guard let idPtr = sqlite3_column_text(sessionStmt, 0),
+                  let bodyPtr = sqlite3_column_text(sessionStmt, 1) else { continue }
+            let id = String(cString: idPtr)
+            let body = String(cString: bodyPtr)
+            guard let session = try? JSONDecoder().decode(MeetingChatSession.self, from: Data(body.utf8)) else { continue }
+            switch session.scope.selection {
+            case .all: break
+            case .folder(let folderID):
+                if privateFolders.contains(folderID) { result.insert(id) }
+            case .meetings(let ids):
+                if !privateMeetings.isDisjoint(with: ids) { result.insert(id) }
+            }
+            if let summaryDeps = session.rollingSummary?.dependencies,
+               summaryDeps.contains(where: { privateMeetings.contains($0.meetingID) }) {
+                result.insert(id)
+            }
+        }
+
+        // 3. History dependencies (sqlMeeting, recap, and transitive chat references).
+        if try tableExists("meeting_chat_turns"), try tableExists("meeting_chat_history_dependencies") {
+            var recapPrivateKeys: Set<String> = []
+            var recapChatEdges: [String: [String]] = [:]
+            if try tableExists("time_turner_recaps") {
+                struct RecapBody: Decodable {
+                    struct Source: Decodable {
+                        let meeting: MeetingChatCitation?
+                        let history: MuesliHistorySource?
+                    }
+                    let sources: [Source]
+                }
+                var rStmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, "SELECT day_key, body FROM time_turner_recaps", -1, &rStmt, nil) == SQLITE_OK else {
+                    throw lastError(db)
+                }
+                defer { sqlite3_finalize(rStmt) }
+                while sqlite3_step(rStmt) == SQLITE_ROW {
+                    guard let keyPtr = sqlite3_column_text(rStmt, 0),
+                          let bodyPtr = sqlite3_column_text(rStmt, 1) else { continue }
+                    let key = String(cString: keyPtr)
+                    let body = String(cString: bodyPtr)
+                    guard let recap = try? JSONDecoder().decode(RecapBody.self, from: Data(body.utf8)) else { continue }
+                    if recap.sources.contains(where: { $0.meeting.map { privateMeetings.contains($0.meetingID) } == true }) {
+                        recapPrivateKeys.insert(key)
+                    }
+                    let chatIDs = recap.sources.compactMap { source in
+                        source.history?.kind == .chat ? source.history?.id : nil
+                    }
+                    if !chatIDs.isEmpty {
+                        recapChatEdges[key] = chatIDs
+                    }
+                }
+            }
+
+            var chatEdges: [(sessionID: String, referencedSessionID: String)] = []
+            var hStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT t.session_id, h.kind, h.source_id FROM meeting_chat_history_dependencies h JOIN meeting_chat_turns t ON t.id = h.turn_id WHERE h.kind IN ('sqlMeeting','recap','chat')", -1, &hStmt, nil) == SQLITE_OK else {
+                throw lastError(db)
+            }
+            defer { sqlite3_finalize(hStmt) }
+            while sqlite3_step(hStmt) == SQLITE_ROW {
+                guard let sidPtr = sqlite3_column_text(hStmt, 0),
+                      let kindPtr = sqlite3_column_text(hStmt, 1),
+                      let srcPtr = sqlite3_column_text(hStmt, 2) else { continue }
+                let sid = String(cString: sidPtr)
+                let kind = String(cString: kindPtr)
+                let src = String(cString: srcPtr)
+                switch kind {
+                case "sqlMeeting":
+                    if let mid = Int64(src), privateMeetings.contains(mid) { result.insert(sid) }
+                case "recap":
+                    if recapPrivateKeys.contains(src) { result.insert(sid) }
+                    if let citedChats = recapChatEdges[src] {
+                        for citedChatID in citedChats {
+                            chatEdges.append((sid, citedChatID))
+                        }
+                    }
+                case "chat":
+                    chatEdges.append((sid, src))
+                default: break
+                }
+            }
+            var changed = true
+            while changed {
+                changed = false
+                for edge in chatEdges where result.contains(edge.referencedSessionID) {
+                    if result.insert(edge.sessionID).inserted { changed = true }
+                }
+            }
+        }
+        return result
+    }
+
+    /// Every private meeting id, including meetings that are private only through a folder.
+    public func privateMeetingIDs() throws -> Set<Int64> {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        return try privateMeetingIDs(db: db)
+    }
+
+    /// Every private meeting id, as a CTE named `private_meetings`. Sync queries join it.
+    private static let privateMeetingsCTE = """
+    WITH RECURSIVE private_folders(id) AS (
+        SELECT id FROM meeting_folders WHERE is_private = 1
+        UNION
+        SELECT f.id FROM meeting_folders f
+        JOIN private_folders p ON f.parent_id = p.id
+    ),
+    private_meetings(id) AS (
+        SELECT id FROM meetings
+        WHERE is_private = 1 OR folder_id IN (SELECT id FROM private_folders)
+    )
+    """
+
+    private func privateMeetingIDs(db: OpaquePointer?) throws -> Set<Int64> {
+        let sql = "\(Self.privateMeetingsCTE) SELECT id FROM private_meetings"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        var ids: Set<Int64> = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            ids.insert(sqlite3_column_int64(statement, 0))
+        }
+        return ids
+    }
+
+    // MARK: - Vault export manifest
+
+    public func meetingExport(for meetingID: Int64) throws -> MeetingExportRecord? {
+        try meetingExports(where: "meeting_id = ?", binding: meetingID).first
+    }
+
+    public func meetingExportsPendingRemoval() throws -> [MeetingExportRecord] {
+        try meetingExports(where: "state = 'pending_removal'", binding: nil)
+    }
+
+    public func allMeetingExports() throws -> [MeetingExportRecord] {
+        try meetingExports(where: "1", binding: nil)
+    }
+
+    public func saveMeetingExport(meetingID: Int64, path: String, state: String) throws {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        let sql = "INSERT OR REPLACE INTO meeting_exports (meeting_id, path, state, updated_at) VALUES (?, ?, ?, ?)"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw lastError(db) }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, meetingID)
+        sqlite3_bind_text(statement, 2, (path as NSString).utf8String, -1, nil)
+        sqlite3_bind_text(statement, 3, (state as NSString).utf8String, -1, nil)
+        sqlite3_bind_double(statement, 4, Date().timeIntervalSince1970)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError(db) }
+    }
+
+    public func clearMeetingExport(meetingID: Int64) throws {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "DELETE FROM meeting_exports WHERE meeting_id = ?", -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, meetingID)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError(db) }
+    }
+
+    private func meetingExports(where condition: String, binding: Int64?) throws -> [MeetingExportRecord] {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        let sql = "SELECT meeting_id, path, state FROM meeting_exports WHERE \(condition) ORDER BY meeting_id"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw lastError(db) }
+        defer { sqlite3_finalize(statement) }
+        if let binding { sqlite3_bind_int64(statement, 1, binding) }
+        var rows: [MeetingExportRecord] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            rows.append(MeetingExportRecord(
+                meetingID: sqlite3_column_int64(statement, 0),
+                path: stringColumn(statement, index: 1),
+                state: stringColumn(statement, index: 2)
+            ))
+        }
+        return rows
+    }
+
+    /// Meetings flagged private themselves, without the ones private only through a folder.
+    public func directlyPrivateMeetingIDs() throws -> Set<Int64> {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM meetings WHERE is_private = 1", -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        var ids: Set<Int64> = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            ids.insert(sqlite3_column_int64(statement, 0))
+        }
+        return ids
+    }
+
+    /// Runs a change that can flip which meetings are private (a privacy flag, a meeting or folder
+    /// move, a folder delete) in one transaction, then puts every meeting whose privacy flipped back
+    /// in the iCloud outbox with a newer `updated_at`. Sync then uploads a tombstone for a meeting
+    /// that turned private, which removes the copy on other devices, or the full meeting again for
+    /// one that stopped being private. The newer timestamp makes either win last-write-wins.
+    @discardableResult
+    private func resyncingPrivacyChanges<T>(_ change: (OpaquePointer?) throws -> T) throws -> T {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        try exec("BEGIN IMMEDIATE", db: db)
+        do {
+            let before = try privateMeetingIDs(db: db)
+            let result = try change(db)
+            let flipped = before.symmetricDifference(try privateMeetingIDs(db: db))
+            try markMeetingsDirtyForPrivacyChange(flipped, db: db)
+            try exec("COMMIT", db: db)
+            return result
+        } catch {
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            throw error
+        }
+    }
+
+    private func markMeetingsDirtyForPrivacyChange(_ ids: Set<Int64>, db: OpaquePointer?) throws {
+        guard !ids.isEmpty else { return }
+        let sql = """
+        UPDATE meetings SET sync_dirty = 1, updated_at = MAX(?, updated_at + 0.001)
+        WHERE id = ? AND deleted_at IS NULL
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        let now = Date().timeIntervalSince1970
+        for id in ids {
+            sqlite3_reset(statement)
+            sqlite3_bind_double(statement, 1, now)
+            sqlite3_bind_int64(statement, 2, id)
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw lastError(db)
+            }
+        }
+    }
+
+    private func setPrivateFlag(table: String, id: Int64, isPrivate: Bool) throws {
+        try resyncingPrivacyChanges { db in try setPrivateFlag(table: table, id: id, isPrivate: isPrivate, db: db) }
+    }
+
+    private func setPrivateFlag(table: String, id: Int64, isPrivate: Bool, db: OpaquePointer?) throws {
+        // `table` is only ever one of two literals from the callers above.
+        let sql = "UPDATE \(table) SET is_private = ? WHERE id = ?"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int(statement, 1, isPrivate ? 1 : 0)
+        sqlite3_bind_int64(statement, 2, id)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw lastError(db)
+        }
+        guard sqlite3_changes(db) == 1 else {
+            throw NSError(
+                domain: "MuesliDB",
+                code: Int(SQLITE_NOTFOUND),
+                userInfo: [NSLocalizedDescriptionKey: "No row \(id) in \(table) to mark private"]
+            )
+        }
+    }
+
+    public func moveFolder(id: Int64, toParent newParentID: Int64?) throws {
+        try resyncingPrivacyChanges { db in try moveFolder(id: id, toParent: newParentID, db: db) }
+    }
+
+    private func moveFolder(id: Int64, toParent newParentID: Int64?, db: OpaquePointer?) throws {
         // Prevent moving a folder into itself or one of its own descendants.
         if let newParentID {
             let descendants = try descendantFolderIDs(of: id, db: db)
@@ -6125,7 +6617,7 @@ public final class DictationStore {
         let dictationSQL = """
         SELECT cloud_record_name, raw_text, app_context, timestamp, started_at, ended_at,
                duration_seconds, word_count, source, updated_at, deleted_at, cloud_change_tag,
-               cloud_system_fields
+               cloud_system_fields, transcription_backend, transcription_model
         FROM dictations
         WHERE cloud_record_name IN (\(placeholders))
         """
@@ -6150,14 +6642,9 @@ public final class DictationStore {
         }
 
         let meetingSQL = """
-        SELECT m.cloud_record_name, m.title, m.raw_transcript, m.formatted_notes, m.manual_notes,
-               m.start_time, m.duration_seconds, m.word_count, m.source, m.meeting_status,
-               m.updated_at, m.deleted_at, m.cloud_change_tag,
-               COALESCE(m.follow_up_to_record_name, predecessor.cloud_record_name),
-               m.cloud_system_fields, m.notes_layout_version, m.previous_notes
-        FROM meetings AS m
-        LEFT JOIN meetings AS predecessor ON predecessor.id = m.follow_up_to_id
+        \(Self.outgoingMeetingSyncSelect)
         WHERE m.cloud_record_name IN (\(placeholders))
+          AND \(Self.outgoingMeetingEligible)
         """
         var meetingStatement: OpaquePointer?
         guard sqlite3_prepare_v2(db, meetingSQL, -1, &meetingStatement, nil) == SQLITE_OK else {
@@ -6231,6 +6718,82 @@ public final class DictationStore {
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_text(statement, 1, (key as NSString).utf8String, -1, nil)
         guard try GlobalSearchIndex.stepSourceWrite(statement) == SQLITE_DONE else { throw lastError(db) }
+    }
+
+    /// Moves one saved owner and engine state to new keys when the destination has no owner yet
+    /// and the source owner equals `expectedScope`. Unlike `migrateCloudSyncAccountScope`, the
+    /// engine state is kept and no rows are requeued: the caller has proven the state belongs to
+    /// the same container, environment and account. An existing destination state is kept.
+    public func moveCloudSyncState(
+        expectedScope: String,
+        fromAccountScopeKey: String,
+        fromStateKey: String,
+        toAccountScopeKey: String,
+        toStateKey: String
+    ) throws -> Bool {
+        let keys = [fromAccountScopeKey, fromStateKey, toAccountScopeKey, toStateKey]
+        guard Set(keys).count == keys.count else { return false }
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        try exec("BEGIN IMMEDIATE TRANSACTION", db: db)
+        do {
+            guard try cloudSyncStateValue(forKey: toAccountScopeKey, db: db) == nil,
+                  try cloudSyncStateValue(forKey: fromAccountScopeKey, db: db)
+                      == Data(expectedScope.utf8) else {
+                try exec("COMMIT", db: db)
+                return false
+            }
+            try insertCloudSyncStateValue(Data(expectedScope.utf8), forKey: toAccountScopeKey, db: db)
+            if let state = try cloudSyncStateValue(forKey: fromStateKey, db: db),
+               try cloudSyncStateValue(forKey: toStateKey, db: db) == nil {
+                try insertCloudSyncStateValue(state, forKey: toStateKey, db: db)
+            }
+            try deleteCloudSyncStateValues(forKeys: [fromAccountScopeKey, fromStateKey], db: db)
+            try exec("COMMIT", db: db)
+            return true
+        } catch {
+            _ = sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            throw error
+        }
+    }
+
+    private func cloudSyncStateValue(forKey key: String, db: OpaquePointer?) throws -> Data? {
+        let sql = "SELECT value FROM cloud_sync_state WHERE key = ? LIMIT 1"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw lastError(db) }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, (key as NSString).utf8String, -1, nil)
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW:
+            guard let bytes = sqlite3_column_blob(statement, 0) else { return Data() }
+            return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+        case SQLITE_DONE:
+            return nil
+        default:
+            throw lastError(db)
+        }
+    }
+
+    private func insertCloudSyncStateValue(_ value: Data, forKey key: String, db: OpaquePointer?) throws {
+        let sql = "INSERT INTO cloud_sync_state (key, value, updated_at) VALUES (?, ?, ?)"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw lastError(db) }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, (key as NSString).utf8String, -1, nil)
+        bindOptionalBlob(value, at: 2, statement: statement)
+        sqlite3_bind_double(statement, 3, Date().timeIntervalSince1970)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError(db) }
+    }
+
+    private func deleteCloudSyncStateValues(forKeys keys: [String], db: OpaquePointer?) throws {
+        let sql = "DELETE FROM cloud_sync_state WHERE key = ?"
+        for key in keys {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw lastError(db) }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_text(statement, 1, (key as NSString).utf8String, -1, nil)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError(db) }
+        }
     }
 
     /// Promotes a legacy environment namespace only when its hashed account owner
@@ -6628,7 +7191,7 @@ public final class DictationStore {
         let dictationSQL = """
         SELECT cloud_record_name, raw_text, app_context, timestamp, started_at, ended_at,
                duration_seconds, word_count, source, updated_at, deleted_at, cloud_change_tag,
-               cloud_system_fields
+               cloud_system_fields, transcription_backend, transcription_model
         FROM dictations
         WHERE sync_dirty = 1 AND cloud_record_name IS NOT NULL
         ORDER BY updated_at DESC, id DESC
@@ -6649,6 +7212,60 @@ public final class DictationStore {
         return records
     }
 
+    /// The meeting columns every outgoing sync query reads, in `makeSyncMeetingRecord` order, with
+    /// `private_meetings` joined as `pm`. A private meeting that is not deleted reads as a
+    /// content-free tombstone. Muesli removes a remote copy by saving a tombstone over it, so this
+    /// takes a private meeting out of iCloud and off paired devices without any of its text
+    /// leaving the Mac. The local row keeps its content.
+    private static let outgoingMeetingSyncSelect: String = {
+        let hidden = "(pm.id IS NOT NULL AND m.deleted_at IS NULL)"
+        return """
+        \(privateMeetingsCTE)
+        SELECT m.cloud_record_name,
+               CASE WHEN \(hidden) THEN 'Deleted Meeting' ELSE m.title END,
+               CASE WHEN \(hidden) THEN '' ELSE m.raw_transcript END,
+               CASE WHEN \(hidden) THEN NULL ELSE m.formatted_notes END,
+               CASE WHEN \(hidden) THEN '' ELSE m.manual_notes END,
+               m.start_time,
+               CASE WHEN \(hidden) THEN 0 ELSE m.duration_seconds END,
+               CASE WHEN \(hidden) THEN 0 ELSE m.word_count END,
+               m.source, m.meeting_status, m.updated_at,
+               CASE WHEN \(hidden) THEN m.updated_at ELSE m.deleted_at END,
+               m.cloud_change_tag,
+               CASE WHEN \(hidden) THEN NULL
+                    ELSE COALESCE(m.follow_up_to_record_name, predecessor.cloud_record_name) END,
+               m.cloud_system_fields, m.notes_layout_version,
+               CASE WHEN \(hidden) THEN NULL ELSE m.previous_notes END
+        FROM meetings AS m
+        LEFT JOIN meetings AS predecessor ON predecessor.id = m.follow_up_to_id
+        LEFT JOIN private_meetings AS pm ON pm.id = m.id
+        """
+    }()
+
+    /// SQL that is true for a meeting the outgoing sync queries may offer: it is not private, it is
+    /// a deletion tombstone, or it is private but a copy already reached CloudKit and must be
+    /// replaced by a tombstone. A private meeting that never synced is never offered.
+    private static let outgoingMeetingEligible = """
+    (pm.id IS NULL OR m.deleted_at IS NOT NULL
+        OR m.cloud_system_fields IS NOT NULL OR m.cloud_change_tag IS NOT NULL OR m.last_synced_at IS NOT NULL)
+    """
+
+    /// SQL that is true for a meeting the full migration export may send: it is not private, or it
+    /// is a deletion tombstone. The export runs once, when records move from the legacy default zone
+    /// into the sync zone, so it skips private meetings outright instead of sending tombstones.
+    private static func syncableMeetingCondition(_ alias: String) -> String {
+        """
+        (\(alias).deleted_at IS NOT NULL OR \(alias).id NOT IN (
+            WITH RECURSIVE private_folders(id) AS (
+                SELECT id FROM meeting_folders WHERE is_private = 1
+                UNION
+                SELECT f.id FROM meeting_folders f JOIN private_folders p ON f.parent_id = p.id
+            )
+            SELECT id FROM meetings WHERE is_private = 1 OR folder_id IN (SELECT id FROM private_folders)
+        ))
+        """
+    }
+
     private func dirtyMeetingTextRecords(
         limit: Int,
         offset: Int,
@@ -6657,15 +7274,10 @@ public final class DictationStore {
         guard limit > 0 else { return [] }
         var records: [SyncTextRecord] = []
         let meetingSQL = """
-        SELECT m.cloud_record_name, m.title, m.raw_transcript, m.formatted_notes, m.manual_notes,
-               m.start_time, m.duration_seconds, m.word_count, m.source, m.meeting_status,
-               m.updated_at, m.deleted_at, m.cloud_change_tag,
-               COALESCE(m.follow_up_to_record_name, predecessor.cloud_record_name),
-               m.cloud_system_fields, m.notes_layout_version, m.previous_notes
-        FROM meetings AS m
-        LEFT JOIN meetings AS predecessor ON predecessor.id = m.follow_up_to_id
+        \(Self.outgoingMeetingSyncSelect)
         WHERE m.sync_dirty = 1 AND m.cloud_record_name IS NOT NULL
           AND m.meeting_status NOT IN (?, ?)
+          AND \(Self.outgoingMeetingEligible)
         ORDER BY m.updated_at DESC, m.id DESC
         LIMIT ?
         OFFSET ?
@@ -6734,7 +7346,7 @@ public final class DictationStore {
         let dictationSQL = """
         SELECT cloud_record_name, raw_text, app_context, timestamp, started_at, ended_at,
                duration_seconds, word_count, source, updated_at, deleted_at, cloud_change_tag,
-               cloud_system_fields
+               cloud_system_fields, transcription_backend, transcription_model
         FROM dictations
         WHERE cloud_record_name IS NOT NULL
         ORDER BY updated_at DESC, id DESC
@@ -6770,6 +7382,7 @@ public final class DictationStore {
         FROM meetings AS m
         LEFT JOIN meetings AS predecessor ON predecessor.id = m.follow_up_to_id
         WHERE m.cloud_record_name IS NOT NULL
+          AND \(Self.syncableMeetingCondition("m"))
         ORDER BY m.updated_at DESC, m.id DESC
         LIMIT ?
         OFFSET ?
@@ -6805,11 +7418,14 @@ public final class DictationStore {
 
     private func hasDirtyMeetingTextRecords(db: OpaquePointer?) throws -> Bool {
         let sql = """
+        \(Self.privateMeetingsCTE)
         SELECT 1
-        FROM meetings
-        WHERE sync_dirty = 1
-          AND cloud_record_name IS NOT NULL
-          AND meeting_status NOT IN (?, ?)
+        FROM meetings AS m
+        LEFT JOIN private_meetings AS pm ON pm.id = m.id
+        WHERE m.sync_dirty = 1
+          AND m.cloud_record_name IS NOT NULL
+          AND m.meeting_status NOT IN (?, ?)
+          AND \(Self.outgoingMeetingEligible)
         LIMIT 1
         """
         var statement: OpaquePointer?
@@ -6895,7 +7511,14 @@ public final class DictationStore {
         guard try GlobalSearchIndex.stepSourceWrite(statement) == SQLITE_DONE else {
             throw lastError(db)
         }
-        return sqlite3_changes(db) > 0
+        guard sqlite3_changes(db) == 0 else { return true }
+        // The row changed while the save was in flight, so it stays dirty. CloudKit still holds the
+        // saved version now, so record its metadata: the next save then builds on it, and a meeting
+        // marked private mid-upload counts as synced and gets its tombstone.
+        try updateTextRecordCloudMetadata(
+            table: table, recordName: recordName, changeTag: changeTag, systemFields: systemFields, db: db
+        )
+        return false
     }
 
     /// Refreshes CKRecord identity/version metadata without touching local text,
@@ -6910,6 +7533,18 @@ public final class DictationStore {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
         let table = kind == .dictation ? "dictations" : "meetings"
+        try updateTextRecordCloudMetadata(
+            table: table, recordName: recordName, changeTag: changeTag, systemFields: systemFields, db: db
+        )
+    }
+
+    private func updateTextRecordCloudMetadata(
+        table: String,
+        recordName: String,
+        changeTag: String?,
+        systemFields: Data?,
+        db: OpaquePointer?
+    ) throws {
         let sql = """
         UPDATE \(table)
         SET cloud_change_tag = ?, cloud_system_fields = ?
@@ -7237,7 +7872,7 @@ public final class DictationStore {
         let updatedAt = dateFromUnixColumn(statement, index: 9) ?? endedAt ?? createdAt
         let localSource = normalizedSourceColumn(from: statement, index: 8)
         let source = cloudSyncDeviceSource(localSource)
-        return SyncTextRecord(
+        var record = SyncTextRecord(
             id: recordName,
             kind: .dictation,
             text: stringColumn(statement, index: 1),
@@ -7253,6 +7888,11 @@ public final class DictationStore {
             cloudChangeTag: optionalStringColumn(statement, index: 11),
             cloudSystemFields: optionalDataColumn(statement, index: 12)
         )
+        // Re-uploading a phone dictation must carry its engine; an absent field clears it in iCloud.
+        if optionalStringColumn(statement, index: 13) == SyncedEngine.backend {
+            record.engineIdentifier = optionalStringColumn(statement, index: 14)
+        }
+        return record
     }
 
     private func makeSyncMeetingRecord(_ statement: OpaquePointer?) -> SyncTextRecord? {
@@ -7415,9 +8055,10 @@ public final class DictationStore {
         INSERT INTO dictations (
             timestamp, duration_seconds, raw_text, app_context, word_count, source,
             started_at, ended_at, updated_at, deleted_at, cloud_record_name,
-            cloud_change_tag, cloud_system_fields, last_synced_at, sync_dirty
+            cloud_change_tag, cloud_system_fields, last_synced_at, sync_dirty,
+            transcription_backend, transcription_model, transcription_model_name
         )
-        VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
         ON CONFLICT(cloud_record_name) DO UPDATE SET
             timestamp = excluded.timestamp,
             duration_seconds = excluded.duration_seconds,
@@ -7431,7 +8072,10 @@ public final class DictationStore {
             cloud_change_tag = excluded.cloud_change_tag,
             cloud_system_fields = excluded.cloud_system_fields,
             last_synced_at = excluded.last_synced_at,
-            sync_dirty = 0
+            sync_dirty = 0,
+            transcription_backend = COALESCE(excluded.transcription_backend, dictations.transcription_backend),
+            transcription_model = COALESCE(excluded.transcription_model, dictations.transcription_model),
+            transcription_model_name = COALESCE(excluded.transcription_model_name, dictations.transcription_model_name)
         WHERE excluded.updated_at > dictations.updated_at
            OR (excluded.updated_at = dictations.updated_at AND dictations.sync_dirty = 0)
         """
@@ -7455,6 +8099,11 @@ public final class DictationStore {
         bindOptionalText(record.cloudChangeTag, at: 11, statement: statement)
         bindOptionalBlob(record.cloudSystemFields, at: 12, statement: statement)
         sqlite3_bind_double(statement, 13, Date().timeIntervalSince1970)
+        // Records without an engine (including the Mac's own echoes) keep the local attribution.
+        let engine = SyncedEngine.identifier(record.engineIdentifier)
+        bindOptionalText(engine.map { _ in SyncedEngine.backend }, at: 14, statement: statement)
+        bindOptionalText(engine, at: 15, statement: statement)
+        bindOptionalText(engine.map(SyncedEngine.displayName(for:)), at: 16, statement: statement)
         guard try GlobalSearchIndex.stepSourceWrite(statement) == SQLITE_DONE else {
             throw lastError(db)
         }
@@ -7462,6 +8111,15 @@ public final class DictationStore {
     }
 
     private func upsertSyncedMeeting(_ record: SyncTextRecord, db: OpaquePointer?) throws -> Bool {
+        // A private meeting's remote copy is the content-free tombstone this Mac uploaded. Applying
+        // it, or anything else fetched for that record, would overwrite the local meeting.
+        if let localID = try liveMeetingID(recordName: record.id, db: db),
+           try isMeetingPrivate(id: localID, db: db) {
+            if !record.isDeleted {
+                try requeuePrivateTombstone(meetingID: localID, over: record, db: db)
+            }
+            return false
+        }
         if let localUpdatedAt = try localUpdatedAt(table: "meetings", recordName: record.id, db: db),
            localUpdatedAt > record.updatedAt.timeIntervalSince1970 {
             return false
@@ -7543,6 +8201,42 @@ public final class DictationStore {
         let trimmed = followUpRecordName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty, trimmed != recordName else { return nil }
         return trimmed
+    }
+
+    /// CloudKit holds content for a meeting that is private here: another device saved over the
+    /// tombstone, or a tombstone save lost a conflict to it. Queue the tombstone again, newer than
+    /// that content and based on its server version, so the next save replaces it.
+    private func requeuePrivateTombstone(meetingID: Int64, over remote: SyncTextRecord, db: OpaquePointer?) throws {
+        let sql = """
+        UPDATE meetings
+        SET sync_dirty = 1, updated_at = MAX(updated_at, ?) + 0.001,
+            cloud_change_tag = COALESCE(?, cloud_change_tag), cloud_system_fields = COALESCE(?, cloud_system_fields)
+        WHERE id = ?
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, remote.updatedAt.timeIntervalSince1970)
+        bindOptionalText(remote.cloudChangeTag, at: 2, statement: statement)
+        bindOptionalBlob(remote.cloudSystemFields, at: 3, statement: statement)
+        sqlite3_bind_int64(statement, 4, meetingID)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw lastError(db)
+        }
+    }
+
+    private func liveMeetingID(recordName: String, db: OpaquePointer?) throws -> Int64? {
+        let sql = "SELECT id FROM meetings WHERE cloud_record_name = ? AND deleted_at IS NULL LIMIT 1"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, (recordName as NSString).utf8String, -1, nil)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return sqlite3_column_int64(statement, 0)
     }
 
     private func localUpdatedAt(table: String, recordName: String, db: OpaquePointer?) throws -> Double? {
@@ -7663,7 +8357,7 @@ public final class DictationStore {
         return try operation(db)
     }
 
-    private func openDatabase() throws -> OpaquePointer? {
+    func openDatabase() throws -> OpaquePointer? {
         if !readOnly {
             try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
@@ -7687,7 +8381,7 @@ public final class DictationStore {
         }
     }
 
-    private func exec(_ sql: String, db: OpaquePointer?) throws {
+    func exec(_ sql: String, db: OpaquePointer?) throws {
         // Match sqlite3_exec's multi-statement behavior, but give each source
         // statement the same narrowly scoped FTS recovery as bound writes.
         try sql.withCString { start in
@@ -7708,7 +8402,7 @@ public final class DictationStore {
         }
     }
 
-    private func lastError(_ db: OpaquePointer?) -> NSError {
+    func lastError(_ db: OpaquePointer?) -> NSError {
         NSError(
             domain: "MuesliDB",
             code: Int(sqlite3_errcode(db)),

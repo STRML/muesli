@@ -34,7 +34,10 @@ enum TranscriptFormatter {
         meetingStart: Date,
         conservativeSpeakerAttribution: Bool = false,
         outputLanguage: String? = nil,
-        speakerLabelOverrides: [String: String] = [:]
+        speakerLabelOverrides: [String: String] = [:],
+        speakerNames: [String: String] = [:],
+        undiarizedSystemSpeaker: String = "Others",
+        startingSpeakerNumber: Int = 1
     ) -> String {
         // The formatter is intentionally source-agnostic: upstream capture decides
         // which mic/system segments are valid, then this layer only labels/merges.
@@ -60,11 +63,13 @@ enum TranscriptFormatter {
 
         let taggedSystem: [TaggedSegment]
         if let diarizationSegments, !diarizationSegments.isEmpty {
+            // "Speaker N" labels, replaced by a recognized person's name when one matched.
             let speakerLabelMap = speakerLabelMap(
                 for: diarizationSegments,
                 prefix: "Speaker",
+                startingNumber: startingSpeakerNumber,
                 overrides: speakerLabelOverrides
-            )
+            ).mapValues { speakerNames[$0] ?? $0 }
 
             taggedSystem = systemSegments.map { segment in
                 let speaker = conservativeSpeakerAttribution
@@ -73,7 +78,7 @@ enum TranscriptFormatter {
                 return TaggedSegment(segment: segment, speaker: speaker)
             }
         } else {
-            taggedSystem = systemSegments.map { TaggedSegment(segment: $0, speaker: "Others") }
+            taggedSystem = systemSegments.map { TaggedSegment(segment: $0, speaker: undiarizedSystemSpeaker) }
         }
 
         let tagged = (taggedMic + taggedSystem).sorted { $0.segment.start < $1.segment.start }
@@ -96,15 +101,25 @@ enum TranscriptFormatter {
         }.joined(separator: "\n")
     }
 
+    /// Raw diarizer speaker ID -> "Speaker 1", "Speaker 2", ... in first-appearance order.
+    /// The speaker identity pipeline keys `meeting_speakers.label` on the same mapping.
+    static func speakerLabels(
+        for diarizationSegments: [TimedSpeakerSegment],
+        startingNumber: Int = 1
+    ) -> [String: String] {
+        speakerLabelMap(for: diarizationSegments, prefix: "Speaker", startingNumber: startingNumber)
+    }
+
     /// Raw diarizer ID → overridden display name or "<prefix> 1", "<prefix> 2", … in first-appearance order.
     /// Keeps ordinal numbering deterministic even when earlier speakers are overridden.
     private static func speakerLabelMap(
         for diarizationSegments: [TimedSpeakerSegment],
         prefix: String,
+        startingNumber: Int = 1,
         overrides: [String: String] = [:]
     ) -> [String: String] {
         var labelMap: [String: String] = [:]
-        var nextSpeakerNumber = 1
+        var nextSpeakerNumber = max(1, startingNumber)
         for seg in diarizationSegments.sorted(by: { $0.startTimeSeconds < $1.startTimeSeconds }) {
             if labelMap[seg.speakerId] == nil {
                 let defaultLabel = "\(prefix) \(nextSpeakerNumber)"

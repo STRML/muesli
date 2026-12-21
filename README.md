@@ -48,7 +48,7 @@ Speech recognition runs on your Mac by default. Hosted transcription and AI feat
 - **Vidshot (experimental)** — Record a selected window or screen region with microphone narration and annotations, then play or export locally. Enable it in Experimental settings. See [Vidshot](docs/feedback-capture.md).
 - **Meeting notes** — Use templates, paste and resize images directly in notes, re-summarize with another model, and export notes, transcripts, and answers as Markdown or PDF.
 - **Ask Meetings & Chat** — Chat with your meeting notes and transcripts beneath a saved meeting or from Chat. Use `@` to attach saved meetings, ask Chat to change app settings, import MCP servers from Codex or Claude Code (`@mention` a server per message), and open cited passages to check sources.
-- **Your choice of AI** — Generate summaries with OpenAI or Anthropic API keys, OpenRouter, ChatGPT sign-in, Claude Code, Ollama, LM Studio, or a custom endpoint. Hosted providers receive the transcript for the requested task.
+- **Your choice of AI** — Generate summaries with OpenAI or Anthropic API keys, OpenRouter, ChatGPT sign-in, Claude Code, Ollama, LM Studio, or a custom endpoint. Hosted providers receive the transcript for the requested task. Custom LLM, Ollama and LM Studio take an optional URL Command whose output replaces the saved URL, for a host that depends on the network.
 - **Multilingual speech** — Choose among Parakeet, Nemotron, Whisper, Qwen3 ASR, SenseVoice, Cohere Transcribe 2 and Nano, Bodhan, Phonon-2.5, MedASR, and Apple Speech, and search the library by language or dialect. Bodhan Flex offers Native, Mixed, and Romanized output for Indic languages and English.
 - **Calendar and meeting detection** — Show upcoming events from macOS Calendar accounts, join meetings or open invite links from the menu bar, and optionally detect active meeting apps.
 - **Shortcuts and Siri** — Start or stop dictation and meetings, retrieve the last dictation or meeting notes, and connect these actions to your own automations.
@@ -127,6 +127,7 @@ muesli-cli spec
 muesli-cli meetings list --limit 10
 muesli-cli meetings get 42 # Replace 42 with an ID from the list
 muesli-cli transcribe interview.m4a --format json
+muesli-cli diarize meeting.wav # JSON segments of start, end, speaker
 ```
 
 To configure the running app, use its bundled CLI. For example, `muesli-cli settings set dictation_activation_delay_ms 350` updates the delay in Shortcuts. Use `settings list --filter "activation delay"` to find related controls and `settings set --help` for examples. Edit credentials in native Settings. [Settings and Shortcuts CLI guide](skills/muesli-agent/references/cli-contract.md#settings-and-shortcuts)
@@ -164,7 +165,7 @@ For English medical dictation, pair **MedASR** in **Models → Dictation** with 
 |---|---|---|
 | Muesli Pro ASR | One-pass English dictation, cleanup, and final meeting transcription with key-term and app context; Muesli Pro (8-bit) or Muesli Lite (4-bit); macOS 15+ | 2.1 GB / 1.2 GB |
 | Cohere Transcribe 2 (2B / Nano 450M) | Multilingual transcription (14 languages, auto-detect, word timestamps) | 2.2 GB / 480 MB |
-| Parakeet | Unified, v2, v3, Redux, and Realtime EOU | 220–565 MB |
+| Parakeet | Unified, v2, v3, Ultra, Redux, and Realtime EOU | 220–600 MB |
 | Phonon-2.5 | Compact multilingual transcription in 25 languages; macOS 15+ | 290 MB |
 | Apple Speech | System-managed dictation and live meeting transcription; macOS 26+ | Managed by macOS |
 | Nemotron 3.5 Multilingual | Multilingual live and final transcripts | 665 MB |
@@ -273,6 +274,7 @@ Muesli has been possible because of the generosity of companies such as:
 - [Core Audio](https://developer.apple.com/documentation/coreaudio) by Apple — system audio process taps
 - [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit) by Apple — system audio fallback capture
 - [Parakeet Redux by Moondream](https://huggingface.co/moondream/parakeet-redux), based on NVIDIA Parakeet v3, with the [Core ML conversion by FluidInference](https://huggingface.co/FluidInference/parakeet-redux-coreml) — model weights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Muesli uses the converted weights without further modification.
+- [Parakeet Ultra by Moondream](https://huggingface.co/moondream/parakeet-ultra), based on NVIDIA Parakeet v3, with the [Core ML conversion by FluidInference](https://huggingface.co/FluidInference/parakeet-ultra-coreml) — model weights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Muesli uses the converted weights without further modification.
 - [Phonon-2.5 by Fermion Research](https://huggingface.co/FermionResearch/Phonon-2.5), with the [Muesli Core ML conversion](https://huggingface.co/Muesli-HQ/phonon-2.5-coreml) — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Uses the GPU encoder on macOS 15+; original notices and conversion attribution are included.
 - [MedASR by Google](https://huggingface.co/google/medasr), with the [Muesli Core ML conversion](https://huggingface.co/Muesli-HQ/medasr-coreml) — English medical dictation under the HAI-DEF terms; see [setup and runtime details](docs/medasr.md).
 - [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) — FastConformer TDT speech recognition model

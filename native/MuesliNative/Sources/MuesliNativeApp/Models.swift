@@ -44,6 +44,15 @@ struct BackendOption: Equatable {
         recommended: false
     )
 
+    static let parakeetUltra = BackendOption(
+        backend: "fluidaudio",
+        model: "FluidInference/parakeet-ultra-coreml",
+        label: "Parakeet Ultra",
+        sizeLabel: "~600 MB",
+        description: "Parakeet v3 retrained for fewer errors on meetings and noisy audio, in 25 languages.",
+        recommended: false
+    )
+
     static let phonon25 = BackendOption(
         backend: "fluidaudio",
         model: ParakeetRuntimePolicy.phonon25ModelID,
@@ -213,7 +222,7 @@ struct BackendOption: Equatable {
     static let whisper = parakeetMultilingual
 
     static let parakeetFamily: [BackendOption] = [
-        .parakeetUnified, .parakeetMultilingual, .parakeetRedux, .parakeetEnglish,
+        .parakeetUnified, .parakeetMultilingual, .parakeetUltra, .parakeetRedux, .parakeetEnglish,
     ]
 
     static let whisperFamily: [BackendOption] = [
@@ -244,6 +253,20 @@ struct BackendOption: Equatable {
         FluidCatalogModel.canary.option,
         .senseVoiceSmall, .gemma4E2BLiteRT, .gemma4E4BLiteRT, .qwen3Asr,
     ]
+
+    /// Experimental models the Models tab offers on this macOS version. Models that need a newer
+    /// macOS stay listed with their reason. Models known not to load on this one are hidden unless
+    /// downloaded, so the card can explain why and offer Delete.
+    static func offeredExperimental(
+        currentOSVersion: OperatingSystemVersion = Self.currentOSVersion,
+        isDownloaded: (BackendOption) -> Bool = { $0.isDownloaded }
+    ) -> [BackendOption] {
+        experimental.filter { option in
+            guard let ceiling = option.unsupportedFromOSMajorVersion,
+                  currentOSVersion.majorVersion >= ceiling else { return true }
+            return isDownloaded(option)
+        }
+    }
 
     /// Native streaming backends used by low-latency product surfaces.
     /// Meeting-only helpers such as Parakeet Realtime EOU are managed by their
@@ -430,11 +453,28 @@ struct BackendOption: Equatable {
         #endif
     }()
 
+    /// First macOS major version on which this model is known not to load, or nil if none.
+    var unsupportedFromOSMajorVersion: Int? {
+        switch backend {
+        case "qwen":
+            // The Qwen3 ASR 0.6B CoreML export fails to load on macOS 27.0.1: the stateful decoder
+            // hits an `mps_spi.sdpa` mask mismatch (mask 1x1x1x53 vs key cache length 0) and the
+            // ANE/CPU fallback returns error -14. It needs a re-export. Only 27.0.1 was observed;
+            // 26.x is unconfirmed, so the model stays offered there.
+            return 27
+        default:
+            return nil
+        }
+    }
+
     func isCompatible(
         currentOSVersion: OperatingSystemVersion = Self.currentOSVersion,
         isAppleSilicon: Bool = Self.currentIsAppleSilicon
     ) -> Bool {
         if requiresAppleSilicon && !isAppleSilicon {
+            return false
+        }
+        if let ceiling = unsupportedFromOSMajorVersion, currentOSVersion.majorVersion >= ceiling {
             return false
         }
         let minimum = minimumOSVersion
@@ -451,6 +491,9 @@ struct BackendOption: Equatable {
             return "\(label) requires Apple Silicon."
         }
         guard !isCompatible(currentOSVersion: currentOSVersion, isAppleSilicon: isAppleSilicon) else { return nil }
+        if let ceiling = unsupportedFromOSMajorVersion, currentOSVersion.majorVersion >= ceiling {
+            return "\(label) does not load on macOS \(ceiling) or later yet. Choose another model."
+        }
         let minimum = minimumOSVersion
         let required = minimum.minorVersion == 0 ? "\(minimum.majorVersion)" : Self.label(for: minimum)
         return "\(label) requires macOS \(required) or later (you're on macOS \(Self.label(for: currentOSVersion)))."
@@ -1587,6 +1630,11 @@ struct PostProcessorOption: Identifiable, Equatable {
         case muesliTrainedV12LFM
         case muesliTrainedV12Qwen
         case muesliTrainedV12Qwen08
+        /// Phonon refiner 1.7B (LFM3): a fixed system prompt plus a writing-mode line and a vocabulary line.
+        case phononRefiner
+
+        /// Models trained on English text alone.
+        var isEnglishOnly: Bool { self == .s1Mini || self == .phononRefiner }
 
         var isTrainedV12: Bool { self == .muesliTrainedV12LFM || self == .muesliTrainedV12Qwen || self == .muesliTrainedV12Qwen08 }
     }
@@ -1599,6 +1647,14 @@ struct PostProcessorOption: Identifiable, Equatable {
     let filename: String
     let inputFormat: InputFormat
     let isDownloadable: Bool
+    /// License and source of a model Muesli does not publish, shown on its card.
+    var attribution: Attribution?
+
+    struct Attribution: Equatable {
+        let license: String
+        let sourceLabel: String
+        let sourceURL: URL
+    }
 
     init(
         id: String,
@@ -1608,7 +1664,8 @@ struct PostProcessorOption: Identifiable, Equatable {
         downloadURL: URL,
         filename: String,
         inputFormat: InputFormat = .configurable,
-        isDownloadable: Bool = true
+        isDownloadable: Bool = true,
+        attribution: Attribution? = nil
     ) {
         self.id = id
         self.label = label
@@ -1618,6 +1675,7 @@ struct PostProcessorOption: Identifiable, Equatable {
         self.filename = filename
         self.inputFormat = inputFormat
         self.isDownloadable = isDownloadable
+        self.attribution = attribution
     }
 
     var cacheDirectory: URL {
@@ -1657,10 +1715,10 @@ struct PostProcessorOption: Identifiable, Equatable {
         self == .qwen35_0_8b ? "Qwen 3.5 0.8B (General)" : label
     }
 
-    /// S1-mini normalizes English transcripts only. Bodhan can emit an
-    /// Indic-language transcript, so do not offer or run S1-mini for it.
+    /// S1-mini and the Phonon refiner rewrite English transcripts only. Bodhan can emit an
+    /// Indic-language transcript, so do not offer or run them for it.
     func isCompatible(with transcriptionBackend: BackendOption) -> Bool {
-        inputFormat != .s1Mini || transcriptionBackend.backend != "bodhan"
+        !inputFormat.isEnglishOnly || transcriptionBackend.backend != "bodhan"
     }
 
     /// Retired artifact metadata for migration and cache identification only.
@@ -1725,7 +1783,15 @@ struct PostProcessorOption: Identifiable, Equatable {
         description: "Fine-tuned from Qwen3.5-2B. More capable cleanup with app and screen context.\n\(englishOnlyNote)",
         downloadURL: CleanupModelRelease.qwen2BV15.artifact.files[0].remoteURL,
         filename: CleanupModelRelease.qwen2BV15.artifact.modelFilename, inputFormat: .muesliTrainedV12Qwen)
-    static let all: [PostProcessorOption] = [.finetunedV4, .lfmV12, .qwenV12, .s1Mini, .qwen35_0_8b]
+    static let phononRefiner = PostProcessorOption(
+        id: CleanupModelSlot.phononRefinerID, label: "Phonon refiner",
+        sizeLabel: CleanupModelRelease.phononRefinerV1.artifact.downloadSizeLabel,
+        description: "Fine-tuned from LFM3-1.7B by Infatoshi, the author of the Phonon voice-typing app. Matches its style to the app you dictate into (chat, email, AI prompt or notes) and spells the terms in your dictionary.\n\(englishOnlyNote)",
+        downloadURL: CleanupModelRelease.phononRefinerV1.artifact.files[0].remoteURL,
+        filename: CleanupModelRelease.phononRefinerV1.artifact.modelFilename, inputFormat: .phononRefiner,
+        attribution: Attribution(license: "LFM Open License v1.0", sourceLabel: "Infatoshi/phonon-refiner-1.7b on Hugging Face",
+            sourceURL: URL(string: "https://huggingface.co/Infatoshi/phonon-refiner-1.7b")!))
+    static let all: [PostProcessorOption] = [.finetunedV4, .lfmV12, .qwenV12, .phononRefiner, .s1Mini, .qwen35_0_8b]
 
     static let defaultOption: PostProcessorOption = .finetunedV4
     static let defaultQuilOption: PostProcessorOption = .qwen35_0_8b
@@ -1811,6 +1877,8 @@ struct PostProcessorOption: Identifiable, Equatable {
             Self.s1MiniSystemPrompt
         case .muesliTrainedV12LFM, .muesliTrainedV12Qwen, .muesliTrainedV12Qwen08:
             MuesliCleanupV2Prompt.systemPrompt
+        case .phononRefiner:
+            PhononRefinerPrompt.systemPrompt
         }
     }
 }
@@ -2367,6 +2435,40 @@ struct OnboardingUseCase: RawRepresentable, Codable, Hashable {
 }
 
 extension AppConfig {
+    /// Reverts any change to the summary backend while `lockedSummaryBackend` is set.
+    mutating func enforceSummaryBackendLock() {
+        let locked = lockedSummaryBackend.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !locked.isEmpty, meetingSummaryBackend != locked { meetingSummaryBackend = locked }
+    }
+
+    /// Writes the summary provider picked during onboarding, with its key. A nil choice
+    /// changes nothing, so an already configured backend and its credentials stay as they are.
+    mutating func applyOnboardingSummaryChoice(
+        _ choice: MeetingSummaryBackendOption?,
+        apiKey: String?,
+        anthropicWorkspaceID: String?,
+        retainLegacyOpenRouterKey: Bool
+    ) {
+        if let choice {
+            meetingSummaryBackend = choice.backend
+        }
+        if choice == .anthropic, let anthropicWorkspaceID {
+            self.anthropicWorkspaceID = anthropicWorkspaceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let apiKey, !apiKey.isEmpty else { return }
+        if choice == .openAI {
+            openAIAPIKey = apiKey
+        } else if choice == .anthropic {
+            anthropicAPIKey = apiKey
+        } else if choice == .gemini {
+            geminiAPIKey = apiKey
+        } else if choice == .openRouter, retainLegacyOpenRouterKey {
+            // ConfigStore retries the migration and preserves this
+            // fallback if protected credential storage remains unavailable.
+            openRouterAPIKey = apiKey
+        }
+    }
+
     /// Remembers (or, with nil, clears) the folder picked for an upcoming meeting, and drops
     /// choices for meetings that started more than a week ago. `currentStartTimes` maps occurrence
     /// keys to the start the calendar reports now, so a postponed event keeps its choice.
@@ -2544,10 +2646,19 @@ struct AppConfig: Codable, Equatable {
     var meetingTranscriptionModel: String = BackendOption.whisper.model
     var meetingSummaryBackend: String = MeetingSummaryBackendOption.chatGPT.backend
     var meetingSummaryFallbackBackend: String = ""
+    /// Disk budget for saved meeting audio in GB. 0 means unlimited: never prune.
+    var recordingsBudgetGB: Int = 0
+    var recordingsMinimumAgeDays: Int = 7
     var defaultMeetingTemplateID: String = MeetingTemplates.autoID
     var whisperModel: String = BackendOption.whisper.model
     var idleTimeout: Double = 120
     var autoRecordMeetings: Bool = false
+    /// Open the meeting link and start transcribing when a calendar meeting starts. Off by default.
+    var autoJoinMeetingsAtStart: Bool = false
+    /// Start transcribing by itself a few seconds after a call is detected. On by default.
+    var autoRecordDetectedCalls: Bool = true
+    /// Read the names on a browser call's page while recording, to list who attended and name speakers.
+    var readCallParticipants: Bool = true
     var upcomingMeetingsHourCount: Int?
     var upcomingMeetingsWindow: UpcomingMeetingsWindow {
         .resolve(dayCount: upcomingMeetingsDayCount, hourCount: upcomingMeetingsHourCount)
@@ -2621,10 +2732,13 @@ struct AppConfig: Codable, Equatable {
     var meetingTranscriptVocabulary: [CustomWord] { useVocabularyInMeetingTranscripts ? customWords : [] }
     var meetingSummaryRetryCount: Int = MeetingSummaryRetryPolicy.defaultRetryCount
     var ollamaURL: String = "http://localhost:11434"
+    var ollamaURLCommand: String = ""
     var ollamaModel: String = "qwen3.5"
     var lmStudioURL: String = "http://localhost:1234"
+    var lmStudioURLCommand: String = ""
     var lmStudioModel: String = ""
     var customLLMURL: String = ""
+    var customLLMURLCommand: String = ""
     var customLLMAPIKey: String = ""
     var customLLMAPIKeyCommand: String = ""
     var customLLMHeaders: [CustomLLMRequestHeader] = []
@@ -2636,10 +2750,9 @@ struct AppConfig: Codable, Equatable {
     var onboardingUseCase: String = OnboardingUseCase.dictation.rawValue
     var userName: String = ""
     var customMeetingTemplates: [CustomMeetingTemplate] = []
-    var customWords: [CustomWord] = [
-        CustomWord(word: "muesli", replacement: "muesli"),
-    ]
+    var customWords: [CustomWord] = CustomWord.defaultWords
     var shortcutUpgradeSuggestions: [ShortcutUpgradeSuggestion] = []
+    var customWordsClearedByUser: Bool = false
     var dictionarySuggestions: [DictionarySuggestion] = []
     var dismissedDictionarySuggestionKeys: [String] = []
     var retainLongDictationAudio = false
@@ -2713,6 +2826,7 @@ struct AppConfig: Codable, Equatable {
     var timeTurnerExcludedApps: String = ""
     var timeTurnerExcludedDomains: [String] = []
     var enableScreenContext: Bool = false
+    /// Opt-in for TelemetryDeck usage signals; off until the user turns it on in Settings.
     var enableDictationOCRContext: Bool = false
     var autoTypeSuggestionLength: AutoTypeSuggestionLength = .sentence
     var autoTypeFrequency: AutoTypeFrequency = .balanced
@@ -2726,6 +2840,9 @@ struct AppConfig: Codable, Equatable {
     var useCoreAudioTap: Bool = true
     /// Enables the explicitly selected live meeting transcription mode.
     var enableLiveStreamingPartials: Bool = false
+    /// Labels system audio as Speaker 1, 2, ... in the Live tab while recording.
+    /// Provisional: the Stop-time diarization pass stays the source of truth.
+    var enableLiveSpeakerLabels: Bool = false
     var meetingLiveCaptionBackend: String = MeetingLiveCaptionBackend.defaultBackend.rawValue
     /// Reveals a compact live transcript beside the meeting waveform while the
     /// pointer is over either floating surface.
@@ -2737,9 +2854,24 @@ struct AppConfig: Codable, Equatable {
     var autoExportMarkdownFolderPath: String = ""
     var autoExportMarkdownContent: String = MeetingExportContent.notes.rawValue
     var autoExportFileFormat: String = MeetingAutoExportFileFormat.markdown.rawValue
+    /// Summary backend ids allowed to receive private meetings. Empty by default,
+    /// so private meetings are never sent anywhere until the user opts a backend in.
+    var privateTrustedBackends: [String] = []
+    /// When non-empty, `meetingSummaryBackend` is pinned to this id. Onboarding, ChatGPT sign-in or any
+    /// other writer that sets a different backend is reverted, so text can only go where you chose.
+    var lockedSummaryBackend: String = ""
     /// Folder picked on an upcoming calendar event, keyed by the occurrence's identity key. The
     /// meeting is only created when a note or recording starts, and it then lands in this folder.
     var plannedCalendarFolders: [String: PlannedCalendarFolder] = [:]
+    /// Keep one vault note per meeting up to date (stable name, updated in place, removed when the
+    /// meeting is deleted or becomes private) instead of appending a new file per export.
+    var autoExportKeepInSync: Bool = false
+    /// With keep-in-sync, file each note under its meeting folder.
+    var autoExportByFolder: Bool = true
+    /// Generate folder suggestions for unfiled meetings after they finish.
+    var autoClassifyMeetings: Bool = true
+    /// File a meeting automatically when a learned rule is decisive. LLM suggestions are never applied.
+    var autoApplyFolderSuggestions: Bool = false
     var iCloudSyncEnabled: Bool = false
     var showIOSCompanionPrompt: Bool = true
     var contributionPromptNextWordCount: Int?
@@ -2788,10 +2920,15 @@ struct AppConfig: Codable, Equatable {
         case meetingTranscriptionModel = "meeting_transcription_model"
         case meetingSummaryBackend = "meeting_summary_backend"
         case meetingSummaryFallbackBackend = "meeting_summary_fallback_backend"
+        case recordingsBudgetGB = "recordings_budget_gb"
+        case recordingsMinimumAgeDays = "recordings_minimum_age_days"
         case defaultMeetingTemplateID = "default_meeting_template_id"
         case whisperModel = "whisper_model"
         case idleTimeout = "idle_timeout"
         case autoRecordMeetings = "auto_record_meetings"
+        case autoJoinMeetingsAtStart = "auto_join_meetings_at_start"
+        case autoRecordDetectedCalls = "auto_record_detected_calls"
+        case readCallParticipants = "read_call_participants"
         case upcomingMeetingsHourCount = "upcoming_meetings_hour_count"
         case upcomingMeetingsDayCount = "upcoming_meetings_day_count"
         case showScheduledMeetingNotifications = "show_scheduled_meeting_notifications"
@@ -2842,10 +2979,13 @@ struct AppConfig: Codable, Equatable {
         case useVocabularyInMeetingTranscripts = "use_vocabulary_in_meeting_notes"
         case meetingSummaryRetryCount = "meeting_summary_retry_count"
         case ollamaURL = "ollama_url"
+        case ollamaURLCommand = "ollama_url_command"
         case ollamaModel = "ollama_model"
         case lmStudioURL = "lmstudio_url"
+        case lmStudioURLCommand = "lmstudio_url_command"
         case lmStudioModel = "lmstudio_model"
         case customLLMURL = "custom_llm_url"
+        case customLLMURLCommand = "custom_llm_url_command"
         case customLLMAPIKey = "custom_llm_api_key"
         case customLLMAPIKeyCommand = "custom_llm_api_key_command"
         case customLLMHeaders = "custom_llm_headers"
@@ -2859,6 +2999,7 @@ struct AppConfig: Codable, Equatable {
         case customMeetingTemplates = "custom_meeting_templates"
         case customWords = "custom_words"
         case shortcutUpgradeSuggestions = "shortcut_upgrade_suggestions"
+        case customWordsClearedByUser = "custom_words_cleared_by_user"
         case dictionarySuggestions = "dictionary_suggestions"
         case dismissedDictionarySuggestionKeys = "dismissed_dictionary_suggestion_keys"
         case retainLongDictationAudio = "retain_long_dictation_audio"
@@ -2936,6 +3077,7 @@ struct AppConfig: Codable, Equatable {
         case autoTypeModel = "cotypist_model"
         case useCoreAudioTap = "use_core_audio_tap"
         case enableLiveStreamingPartials = "enable_live_streaming_partials"
+        case enableLiveSpeakerLabels = "enable_live_speaker_labels"
         case meetingLiveCaptionBackend = "meeting_live_caption_backend"
         case showMeetingTranscriptOnIndicatorHover = "show_meeting_transcript_on_indicator_hover"
         case meetingHookEnabled = "meeting_hook_enabled"
@@ -2945,7 +3087,13 @@ struct AppConfig: Codable, Equatable {
         case autoExportMarkdownFolderPath = "auto_export_markdown_folder_path"
         case autoExportMarkdownContent = "auto_export_markdown_content"
         case autoExportFileFormat = "auto_export_file_format"
+        case privateTrustedBackends = "private_trusted_backends"
+        case lockedSummaryBackend = "locked_summary_backend"
         case plannedCalendarFolders = "planned_calendar_folders"
+        case autoExportKeepInSync = "auto_export_keep_in_sync"
+        case autoExportByFolder = "auto_export_by_folder"
+        case autoClassifyMeetings = "auto_classify_meetings"
+        case autoApplyFolderSuggestions = "auto_apply_folder_suggestions"
         case iCloudSyncEnabled = "icloud_sync_enabled"
         case showIOSCompanionPrompt = "show_ios_companion_prompt"
         case contributionPromptNextWordCount = "contribution_prompt_next_word_count"
@@ -3039,10 +3187,16 @@ struct AppConfig: Codable, Equatable {
         }
         meetingSummaryBackend = (try? c.decode(String.self, forKey: .meetingSummaryBackend)) ?? defaults.meetingSummaryBackend
         meetingSummaryFallbackBackend = (try? c.decode(String.self, forKey: .meetingSummaryFallbackBackend)) ?? defaults.meetingSummaryFallbackBackend
+        // A corrupt budget must never start deleting audio: anything outside 0...100_000 means "unlimited".
+        recordingsBudgetGB = (try? c.decode(Int.self, forKey: .recordingsBudgetGB)).flatMap { (0...100_000).contains($0) ? $0 : nil } ?? defaults.recordingsBudgetGB
+        recordingsMinimumAgeDays = (try? c.decode(Int.self, forKey: .recordingsMinimumAgeDays)).flatMap { (1...3_650).contains($0) ? $0 : nil } ?? defaults.recordingsMinimumAgeDays
         defaultMeetingTemplateID = (try? c.decode(String.self, forKey: .defaultMeetingTemplateID)) ?? defaults.defaultMeetingTemplateID
         whisperModel = (try? c.decode(String.self, forKey: .whisperModel)) ?? defaults.whisperModel
         idleTimeout = (try? c.decode(Double.self, forKey: .idleTimeout)) ?? defaults.idleTimeout
         autoRecordMeetings = (try? c.decode(Bool.self, forKey: .autoRecordMeetings)) ?? defaults.autoRecordMeetings
+        autoJoinMeetingsAtStart = (try? c.decode(Bool.self, forKey: .autoJoinMeetingsAtStart)) ?? defaults.autoJoinMeetingsAtStart
+        autoRecordDetectedCalls = (try? c.decode(Bool.self, forKey: .autoRecordDetectedCalls)) ?? defaults.autoRecordDetectedCalls
+        readCallParticipants = (try? c.decode(Bool.self, forKey: .readCallParticipants)) ?? defaults.readCallParticipants
         let decodedHours = try? c.decode(Int.self, forKey: .upcomingMeetingsHourCount)
         upcomingMeetingsHourCount = [6, 12].contains(decodedHours ?? 0) ? decodedHours : nil
         if c.contains(.upcomingMeetingsDayCount) {
@@ -3154,10 +3308,13 @@ struct AppConfig: Codable, Equatable {
             (try? c.decode(Int.self, forKey: .meetingSummaryRetryCount)) ?? defaults.meetingSummaryRetryCount
         )
         ollamaURL = (try? c.decode(String.self, forKey: .ollamaURL)) ?? defaults.ollamaURL
+        ollamaURLCommand = (try? c.decode(String.self, forKey: .ollamaURLCommand)) ?? defaults.ollamaURLCommand
         ollamaModel = (try? c.decode(String.self, forKey: .ollamaModel)) ?? defaults.ollamaModel
         lmStudioURL = (try? c.decode(String.self, forKey: .lmStudioURL)) ?? defaults.lmStudioURL
+        lmStudioURLCommand = (try? c.decode(String.self, forKey: .lmStudioURLCommand)) ?? defaults.lmStudioURLCommand
         lmStudioModel = (try? c.decode(String.self, forKey: .lmStudioModel)) ?? defaults.lmStudioModel
         customLLMURL = (try? c.decode(String.self, forKey: .customLLMURL)) ?? defaults.customLLMURL
+        customLLMURLCommand = (try? c.decode(String.self, forKey: .customLLMURLCommand)) ?? defaults.customLLMURLCommand
         customLLMAPIKey = (try? c.decode(String.self, forKey: .customLLMAPIKey)) ?? defaults.customLLMAPIKey
         customLLMAPIKeyCommand = (try? c.decode(String.self, forKey: .customLLMAPIKeyCommand)) ?? defaults.customLLMAPIKeyCommand
         customLLMHeaders = (try? c.decode([CustomLLMRequestHeader].self, forKey: .customLLMHeaders)) ?? defaults.customLLMHeaders
@@ -3190,6 +3347,7 @@ struct AppConfig: Codable, Equatable {
             shortcutUpgradeSuggestions = ShortcutUpgradeSuggestion.candidates(from: storedWords, words: customWords)
         }
         pruneShortcutUpgradeSuggestions()
+        customWordsClearedByUser = (try? c.decode(Bool.self, forKey: .customWordsClearedByUser)) ?? defaults.customWordsClearedByUser
         dictionarySuggestions = (try? c.decode([DictionarySuggestion].self, forKey: .dictionarySuggestions)) ?? defaults.dictionarySuggestions
         pruneConflictingVocabularySuggestions()
         dismissedDictionarySuggestionKeys = (try? c.decode([String].self, forKey: .dismissedDictionarySuggestionKeys)) ?? defaults.dismissedDictionarySuggestionKeys
@@ -3303,6 +3461,7 @@ struct AppConfig: Codable, Equatable {
         autoTypeModel = (try? c.decode(AutoTypeModel.self, forKey: .autoTypeModel)) ?? defaults.autoTypeModel
         useCoreAudioTap = (try? c.decode(Bool.self, forKey: .useCoreAudioTap)) ?? defaults.useCoreAudioTap
         enableLiveStreamingPartials = (try? c.decode(Bool.self, forKey: .enableLiveStreamingPartials)) ?? defaults.enableLiveStreamingPartials
+        enableLiveSpeakerLabels = (try? c.decode(Bool.self, forKey: .enableLiveSpeakerLabels)) ?? defaults.enableLiveSpeakerLabels
         meetingLiveCaptionBackend = MeetingLiveCaptionBackend
             .resolved(try? c.decode(String.self, forKey: .meetingLiveCaptionBackend))
             .rawValue
@@ -3316,8 +3475,14 @@ struct AppConfig: Codable, Equatable {
         autoExportMarkdownContent = MeetingExportContent(rawValue: decodedAutoExportMarkdownContent)?.rawValue ?? defaults.autoExportMarkdownContent
         let decodedAutoExportFileFormat = (try? c.decode(String.self, forKey: .autoExportFileFormat)) ?? defaults.autoExportFileFormat
         autoExportFileFormat = MeetingAutoExportFileFormat(rawValue: decodedAutoExportFileFormat)?.rawValue ?? defaults.autoExportFileFormat
+        privateTrustedBackends = (try? c.decode([String].self, forKey: .privateTrustedBackends)) ?? defaults.privateTrustedBackends
+        lockedSummaryBackend = (try? c.decode(String.self, forKey: .lockedSummaryBackend)) ?? defaults.lockedSummaryBackend
         plannedCalendarFolders = (try? c.decode([String: LossyPlannedCalendarFolder].self, forKey: .plannedCalendarFolders))?
             .compactMapValues(\.value) ?? defaults.plannedCalendarFolders
+        autoExportKeepInSync = (try? c.decode(Bool.self, forKey: .autoExportKeepInSync)) ?? defaults.autoExportKeepInSync
+        autoExportByFolder = (try? c.decode(Bool.self, forKey: .autoExportByFolder)) ?? defaults.autoExportByFolder
+        autoClassifyMeetings = (try? c.decode(Bool.self, forKey: .autoClassifyMeetings)) ?? defaults.autoClassifyMeetings
+        autoApplyFolderSuggestions = (try? c.decode(Bool.self, forKey: .autoApplyFolderSuggestions)) ?? defaults.autoApplyFolderSuggestions
         contributionPromptNextWordCount = try? c.decode(Int.self, forKey: .contributionPromptNextWordCount)
         contributionPromptNextMeetingCount = try? c.decode(Int.self, forKey: .contributionPromptNextMeetingCount)
         contributionGitHubStarClicked = (try? c.decode(Bool.self, forKey: .contributionGitHubStarClicked)) ?? defaults.contributionGitHubStarClicked

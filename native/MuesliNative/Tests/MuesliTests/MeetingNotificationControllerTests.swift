@@ -279,6 +279,127 @@ struct MeetingNotificationControllerTests {
             recordingRoom: "zoom.us/j/123", scheduledRoom: "zoom.us/j/456"
         ))
     }
+    struct DetectedCallRow: Sendable, CustomTestStringConvertible {
+        let toasts: Bool, detectedCalls: Bool, meetings: Bool, hasEvent: Bool, records: Bool
+        var testDescription: String {
+            "toasts=\(toasts) detectedCalls=\(detectedCalls) meetings=\(meetings) event=\(hasEvent) -> \(records)"
+        }
+    }
+
+    static let detectedCallRows: [DetectedCallRow] = [
+        .init(toasts: true, detectedCalls: true, meetings: false, hasEvent: false, records: true),
+        .init(toasts: true, detectedCalls: true, meetings: false, hasEvent: true, records: true),
+        .init(toasts: true, detectedCalls: true, meetings: true, hasEvent: false, records: true),
+        .init(toasts: true, detectedCalls: true, meetings: true, hasEvent: true, records: true),
+        .init(toasts: true, detectedCalls: false, meetings: false, hasEvent: false, records: false),
+        .init(toasts: true, detectedCalls: false, meetings: false, hasEvent: true, records: false),
+        .init(toasts: true, detectedCalls: false, meetings: true, hasEvent: false, records: false),
+        .init(toasts: true, detectedCalls: false, meetings: true, hasEvent: true, records: true),
+        .init(toasts: false, detectedCalls: true, meetings: false, hasEvent: false, records: false),
+        .init(toasts: false, detectedCalls: true, meetings: false, hasEvent: true, records: false),
+        .init(toasts: false, detectedCalls: true, meetings: true, hasEvent: false, records: false),
+        .init(toasts: false, detectedCalls: true, meetings: true, hasEvent: true, records: true),
+        .init(toasts: false, detectedCalls: false, meetings: false, hasEvent: false, records: false),
+        .init(toasts: false, detectedCalls: false, meetings: false, hasEvent: true, records: false),
+        .init(toasts: false, detectedCalls: false, meetings: true, hasEvent: false, records: false),
+        .init(toasts: false, detectedCalls: false, meetings: true, hasEvent: true, records: true),
+    ]
+
+    @Test("a joined call records only where a setting the user can see covers it", arguments: detectedCallRows)
+    func detectedCallAutoRecordRule(row: DetectedCallRow) {
+        #expect(ScheduledMeetingNotificationPolicy.recordsDetectedCall(
+            showsDetection: row.toasts, autoRecordDetectedCalls: row.detectedCalls,
+            autoRecordMeetings: row.meetings, hasCalendarEvent: row.hasEvent,
+            hasLiveMedia: true, alreadyAttempted: false
+        ) == row.records)
+    }
+
+    @Test("calendar auto-record counts down only for a live call on an event it has not tried yet",
+          arguments: [(true, false, true), (false, false, false), (true, true, false), (false, true, false)])
+    func calendarAutoRecordNeedsLiveMediaOnce(live: Bool, tried: Bool, records: Bool) {
+        #expect(ScheduledMeetingNotificationPolicy.recordsDetectedCall(
+            showsDetection: false, autoRecordDetectedCalls: false, autoRecordMeetings: true,
+            hasCalendarEvent: true, hasLiveMedia: live, alreadyAttempted: tried
+        ) == records)
+    }
+
+    @Test("a dismissed toast declines the event for any later candidate id, such as the live meeting-session one")
+    func dismissedEventStaysDeclinedAcrossCandidateIDs() {
+        var attempts = AutoRecordAttemptGuard()
+        let event = CalendarOccurrenceReference(
+            provider: .eventKit, calendarID: "cal", eventID: "standup", seriesID: nil,
+            originalStartTime: Date(timeIntervalSince1970: 1_800_000_000)
+        ).identityKey
+        attempts.claim(event)
+        #expect(!ScheduledMeetingNotificationPolicy.recordsDetectedCall(
+            showsDetection: true, autoRecordDetectedCalls: false, autoRecordMeetings: true,
+            hasCalendarEvent: true, hasLiveMedia: true, alreadyAttempted: attempts.hasClaimed(event)
+        ))
+    }
+
+    @Test("auto-record detected calls keeps its own rule, with or without live media")
+    func detectedCallsSettingIgnoresCalendarGuards() {
+        #expect(ScheduledMeetingNotificationPolicy.recordsDetectedCall(
+            showsDetection: true, autoRecordDetectedCalls: true, autoRecordMeetings: true,
+            hasCalendarEvent: true, hasLiveMedia: false, alreadyAttempted: true
+        ))
+    }
+
+    @Test("a declined detected call stays declined even when auto-record detected calls is turned on")
+    func declinedCallNeverAutoRecordsWhenSettingTurnsOn() {
+        #expect(!ScheduledMeetingNotificationPolicy.recordsDetectedCall(
+            showsDetection: true, autoRecordDetectedCalls: true, autoRecordMeetings: true,
+            hasCalendarEvent: true, hasLiveMedia: true, alreadyAttempted: false, callDeclined: true
+        ))
+    }
+
+    @Test("dismissing a detected call toast blocks auto-record if the setting is enabled mid-call")
+    @MainActor
+    func dismissedDetectedCallDoesNotArmCountdownWhenAutoRecordEnabledMidCall() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeTestConfigStore(supportDirectory: directory)
+        let controller = MuesliController(
+            runtime: RuntimePaths(repoRoot: directory, menuIcon: nil, appIcon: nil, bundlePath: nil),
+            dictationStore: DictationStore(databaseURL: directory.appendingPathComponent("test.db")),
+            configStore: store
+        )
+        controller.updateConfig {
+            $0.showMeetingDetectionNotification = true
+            $0.autoRecordDetectedCalls = false
+            $0.autoRecordMeetings = false
+        }
+
+        let candidate = MeetingCandidate(
+            id: "meet:abc-defg-hij",
+            platform: .googleMeet,
+            appName: "Google Chrome",
+            url: "meet.google.com/abc-defg-hij",
+            evidence: [.audioInputProcess, .browserURL],
+            startedAt: Date(),
+            meetingTitle: "Standup",
+            sourceBundleID: "com.google.Chrome"
+        )
+
+        controller.testingPresentMeetingDetection(candidate)
+        #expect(controller.testingDetectedCallState?.candidateID == candidate.id)
+        #expect(controller.testingDetectedCallState?.recordsAt == nil)
+
+        controller.testingDeclineDetectedCallAutoRecord(candidate)
+
+        controller.updateConfig { $0.autoRecordDetectedCalls = true }
+        controller.testingPresentMeetingDetection(candidate)
+        #expect(controller.testingDetectedCallState?.recordsAt == nil)
+        controller.testingHandleMeetingActivityCandidate(candidate)
+        #expect(controller.testingDetectedCallState?.recordsAt == nil)
+
+        // Once the call clears, a subsequent call with the same candidate ID is fresh again.
+        controller.testingClearDetectedCall()
+        controller.testingPresentMeetingDetection(candidate)
+        #expect(controller.testingDetectedCallState?.recordsAt != nil)
+        controller.testingClearDetectedCall()
+    }
+
     @Test("A close callback can install the next notification callback")
     @MainActor
     func closePreservesNextCallback() {
@@ -333,6 +454,21 @@ struct MeetingNotificationControllerTests {
         let textWidth = MeetingNotificationController.singleActionTextWidth(cardWidth: cardWidth, textX: 14)
 
         #expect(cardWidth > 344)
+        #expect(textWidth >= subtitleWidth)
+    }
+
+    @Test("Scheduled-end subtitle fits within single-action card without clipping")
+    @MainActor
+    func scheduledEndSubtitleFitsSingleActionCard() {
+        let subtitle = "Still recording past scheduled end." as NSString
+        let subtitleWidth = subtitle.size(withAttributes: [.font: AppFonts.regular(11)]).width
+        let cardWidth = MeetingNotificationController.singleActionCardWidth(
+            requiredTextWidth: subtitleWidth,
+            textX: 14
+        )
+        let textWidth = MeetingNotificationController.singleActionTextWidth(cardWidth: cardWidth, textX: 14)
+
+        #expect(cardWidth <= 420)
         #expect(textWidth >= subtitleWidth)
     }
 

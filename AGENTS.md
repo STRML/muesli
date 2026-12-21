@@ -62,22 +62,53 @@ Local build scripts resolve a shared SwiftPM scratch path through `scripts/muesl
 
 `$HOME/Library/Caches/muesli-spm` is the canonical maintainer cache. The retired eSSD sparse bundle and `/Volumes/MuesliBuildCache` are no longer part of the local workflow. Use `MUESLI_EXTERNAL_SPM_CACHE_ROOT` only when the user explicitly provides another cache root; do not discover or attach external volumes during ordinary builds.
 
-Local development uses four app slots and two test slots across all checkouts. The default root is `~/Library/Caches/muesli-spm`. Use these entry points from the intended checkout.
+Local development uses four app slots and two test slots across all checkouts. A dev build claims the slot of the app it installs and compiles in a cache private to its worktree; tests share the two test slots. The default root is `~/Library/Caches/muesli-spm`. Use these entry points from the intended checkout.
 
 ```bash
-./scripts/dev-test.sh                  # lanes/default
-./scripts/dev-test.sh --lane A         # lanes/A, likewise B and C
+./scripts/dev-test.sh                  # worktrees/<worktree>-<hash>/dev, claims app slot default
+./scripts/dev-test.sh --lane A         # same worktree cache, claims app slot A, likewise B and C
 ./scripts/local-test.sh --filter Foo   # first available of lanes/test and lanes/test2
 ./scripts/local-test.sh --second       # optional, wait specifically for lanes/test2
 ./scripts/build_native_app.sh release  # release
 ./scripts/release-preprod.sh           # preprod
 ```
 
-Each dev slot reuses SwiftPM scratch and keeps Xcode DerivedData under `xcodebuild/<app>-<configuration>` inside the slot. Dev `--release` stays in its lane. Explicit `MUESLI_XCODEBUILD_DERIVED_DATA` wins. To reuse an existing warm directory, create a symlink at the unused `lanes/<slot>` pointing to it. The resolver uses the physical path. Preserve those targets across worktree cleanup.
+A dev build takes the lock for the app it installs (`default`, `A`, `B` or `C`), then keeps SwiftPM scratch and Xcode DerivedData (`xcodebuild/<app>-<configuration>`) in this worktree's own `dev` cache. Dev `--release` stays in that cache. Explicit `MUESLI_XCODEBUILD_DERIVED_DATA` wins. Test slots are shared across checkouts: to reuse an existing warm directory, create a symlink at the unused `lanes/<slot>` pointing to it. The resolver uses the physical path. Preserve those targets across worktree cleanup.
 
-Tests try both slots automatically and retry every five seconds when both are occupied. An explicit scratch override uses the primary lock only. A busy dev app lane still fails immediately. Avoid concurrent packaging in the same checkout. Never point different slots at the same scratch or DerivedData directory. The locks coordinate these scripts only. Direct SwiftPM commands require an explicit `--scratch-path` and exclusive use. Rebuild when switching checkouts to avoid running a stale binary. Do not allocate a cache per PR.
+For direct SwiftPM runs, ask the helper for this worktree's path:
+
+```bash
+swift test --package-path native/MuesliNative --scratch-path "$(scripts/muesli_spm_scratch_path.sh test)"
+swift build --package-path native/MuesliNative --scratch-path "$(scripts/muesli_spm_scratch_path.sh test)" --build-tests
+```
+
+`local-test.sh` tries both test slots automatically and retries every five seconds when both are occupied. An explicit scratch override uses the primary lock only. A busy dev app slot still fails immediately. Avoid concurrent packaging in the same checkout. Never point different slots at the same scratch or DerivedData directory. The locks coordinate these scripts only. Rebuild when switching checkouts in a shared test slot to avoid running a stale binary. Do not allocate a cache per PR.
 
 Run `python3 scripts/test_lane_cache.py` to check routing, overrides and locking without installing an app.
+
+The helper prints `~/Library/Caches/muesli-spm/worktrees/<worktree>-<hash>/<channel>`. Do not hand-name paths such as `worktrees/pr182/test`: they are never seeded, and the cache GC cannot tell which worktree owns them.
+
+### Seeded worktree caches
+
+Every worktree builds into its own scratch path and DerivedData. Never point two worktrees at one writable scratch path. SwiftPM makes a second build into a path wait for the first, and its build state is keyed to absolute source and scratch paths, so a shared path blocks agents and rebuilds on every switch. SwiftPM's lock file also lives in `$TMPDIR`, so a sandboxed agent and a normal shell do not wait for each other at all.
+
+What worktrees share is content. On first use, `scripts/muesli_spm_cache.sh` seeds a new worktree's path with an APFS clone (`cp -c`) of an idle donor: the main checkout's same channel first, then the most recently modified sibling's. Clones share blocks copy-on-write, so the first build skips dependency resolution and rewrites only the outputs that depend on the worktree's paths. The absolute paths that SwiftPM and git record in the clone (`workspace-state.json`, each checkout's origin URL and object alternates) are rebased onto the seed, so a seed never depends on its donor and survives the donor's removal.
+
+- A donor is skipped while a running process names it or while anything in it changed in the last 2 minutes.
+- Seeding never fails a build. Any problem means a cold build and one `muesli-spm:` line on stderr.
+- `MUESLI_SWIFTPM_SEED=0` turns seeding off. CI never seeds. When `MUESLI_SWIFTPM_SCRATCH_PATH`, `MUESLI_SWIFTPM_SCRATCH_CHANNEL`, or `MUESLI_XCODEBUILD_DERIVED_DATA` is set, nothing is seeded.
+
+Each worktree cache directory records its source root in `.muesli-worktree-root`. A cache outlives its worktree until you collect it:
+
+```bash
+scripts/muesli_spm_gc.sh                            # dry run: live, orphaned, unowned, in-use
+scripts/muesli_spm_gc.sh --apply                    # remove caches whose worktree is gone
+scripts/muesli_spm_gc.sh --apply --include-unowned  # also remove caches with no recorded root
+```
+
+Read the dry run before using `--include-unowned`. Unowned caches are hand-named or older than root markers, and some may belong to another clone of the repository. The GC never removes a cache that is in use.
+
+**Post-build cleanup & cache reuse rule:** Always run `scripts/muesli_spm_gc.sh --apply` after removing temporary worktrees or finishing local builds/tests so orphaned caches do not accumulate under `~/Library/Caches/muesli-spm/worktrees/`. Reuse the active worktree's existing scratch channel instead of creating ad-hoc channels or wiping warm live caches, and keep `xcodegen generate --use-cache` enabled so `xcodebuild` skips unnecessary project re-planning.
 
 ## Transcription models and the CLI
 
@@ -111,6 +142,12 @@ Named lanes install as `/Applications/MuesliDevA.app`, `/Applications/MuesliDevB
 Named lanes default to local-only signing, which omits iCloud and APNs entitlements for feature work that does not test sync or push behavior. Use `--cloud-entitlements` only for lanes that have matching Apple Developer profiles and need iCloud/APNs behavior.
 
 Deleting a scratch path only removes rebuildable SwiftPM artifacts. It does not delete installed app bundles or app data under `~/Library/Application Support/`.
+
+For direct SwiftPM test runs, use this worktree's seeded scratch path:
+
+```bash
+swift test --package-path native/MuesliNative --scratch-path "$(scripts/muesli_spm_scratch_path.sh test)"
+```
 
 ## LocalVQE Runtime
 

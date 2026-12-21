@@ -568,8 +568,8 @@ struct ModelsView: View {
 
     @ViewBuilder
     private func reduxAttribution(for option: BackendOption) -> some View {
-        if option == .parakeetRedux {
-            Text("[Moondream](https://huggingface.co/moondream/parakeet-redux) · [Core ML by FluidInference](https://huggingface.co/FluidInference/parakeet-redux-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)")
+        if let attribution = ModelAttribution.markdown(for: option) {
+            Text(LocalizedStringKey(attribution))
                 .font(MuesliTheme.caption())
                 .foregroundStyle(MuesliTheme.textTertiary)
         }
@@ -1299,6 +1299,10 @@ struct ModelsView: View {
                     Text(forQuill ? "A local model for rewriting selected text and generating text at the cursor. Shares its download with cleanup." : option.description)
                         .font(MuesliTheme.caption())
                         .foregroundStyle(MuesliTheme.textSecondary)
+
+                    if let attribution = option.attribution {
+                        cleanupAttribution(attribution)
+                    }
                 }
 
                 Spacer()
@@ -1381,6 +1385,17 @@ struct ModelsView: View {
             RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium)
                 .strokeBorder(isActive ? MuesliTheme.accent.opacity(0.5) : MuesliTheme.surfaceBorder, lineWidth: isActive ? 1.5 : 1)
         )
+    }
+
+    /// License and source for a cleanup model that a third party publishes.
+    private func cleanupAttribution(_ attribution: PostProcessorOption.Attribution) -> some View {
+        HStack(spacing: MuesliTheme.spacing4) {
+            Text(attribution.license + " ·")
+                .font(MuesliTheme.caption())
+                .foregroundStyle(MuesliTheme.textTertiary)
+            Link(attribution.sourceLabel, destination: attribution.sourceURL)
+                .font(MuesliTheme.caption())
+        }
     }
 
     private func familyCard(
@@ -2925,5 +2940,16 @@ struct ModelsView: View {
         default:
             return false
         }
+    }
+}
+
+enum ModelAttribution {
+    private static let byModel: [String: String] = [
+        BackendOption.parakeetRedux.model: "[Moondream](https://huggingface.co/moondream/parakeet-redux) · [Core ML by FluidInference](https://huggingface.co/FluidInference/parakeet-redux-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)",
+        BackendOption.parakeetUltra.model: "[Moondream](https://huggingface.co/moondream/parakeet-ultra) · [Core ML by FluidInference](https://huggingface.co/FluidInference/parakeet-ultra-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)",
+    ]
+
+    static func markdown(for option: BackendOption) -> String? {
+        byModel[option.model]
     }
 }

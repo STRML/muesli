@@ -233,7 +233,7 @@ actor TranscriptionCoordinator {
     // Product flows stop waiting after two minutes and continue without optional
     // diarization. The shared background load gets a longer cooperative deadline.
     private static let defaultDiarizerLoadWaitTimeout: Duration = .seconds(120)
-    private static let defaultDiarizerLoadOperationTimeout: Duration = .seconds(300)
+    static let defaultDiarizerLoadOperationTimeout: Duration = .seconds(300)
 
     static let explicitlyRoutedBackendIdentifiers: Set<String> = [
         "muesli-pro-asr", "fluid-catalog", "whisper", "nemotron35", "parakeet-unified", "qwen", "cohere", "medasr", "bodhan", "sensevoice", "gemma4-litert", "apple-speech",
@@ -1596,6 +1596,7 @@ actor TranscriptionCoordinator {
         enablePostProcessor: Bool = false,
         customWords: [[String: Any]] = [],
         appContext: String? = nil,
+        appBundleID: String? = nil,
         timingRequestID: String? = nil
     ) async throws -> SpeechTranscriptionResult {
         let nemotronLanguage = nemotron35Language
@@ -1661,7 +1662,7 @@ actor TranscriptionCoordinator {
             TranscriptCleanupDebugLogger.timing("asr_completed", since: asrStart, detail: backend.backend)
             return await finalizeDictationTranscript(
                 result, backend: backend, outputLanguage: outputLanguage, enablePostProcessor: enablePostProcessor,
-                customWords: customWords, appContext: appContext,
+                customWords: customWords, appContext: appContext, appBundleID: appBundleID,
                 timingRequestID: timingRequestID
             )
         }
@@ -1676,6 +1677,7 @@ actor TranscriptionCoordinator {
         enablePostProcessor: Bool = false,
         customWords: [[String: Any]] = [],
         appContext: String? = nil,
+        appBundleID: String? = nil,
         timingRequestID: String? = nil
     ) async -> SpeechTranscriptionResult {
         await TranscriptCleanupDebugLogger.$requestID.withValue(
@@ -1702,7 +1704,9 @@ actor TranscriptionCoordinator {
                     backend: backend,
                     enabled: enablePostProcessor,
                     postProcessorSnapshot: postProcessorSnapshot,
-                    appContext: appContext
+                    appContext: appContext,
+                    writing: PhononRefinerPrompt.Context(
+                        bundleID: appBundleID, vocabulary: PhononRefinerPrompt.vocabulary(from: customWords))
                 ) ?? removeFillersWithLogging(result)
             }
             TranscriptCleanupDebugLogger.timing("cleanup_total", since: cleanupStart,
@@ -1840,6 +1844,11 @@ actor TranscriptionCoordinator {
         ))
     }
 
+    struct RecordedAudioDiarizationResult: Sendable {
+        let segments: [TimedSpeakerSegment]
+        let speakerCentroids: [String: [Float]]
+    }
+
     /// Shared bounded PCM diarization for imported/retained recordings and both
     /// meeting channels. Each invocation has independent speaker identities.
     func diarizeRecordedAudio(
@@ -1847,9 +1856,44 @@ actor TranscriptionCoordinator {
         backend: BackendOption? = nil,
         progress: @escaping @Sendable (Double) async -> Void = { _ in }
     ) async throws -> [TimedSpeakerSegment] {
+        try await diarizeRecordedAudioWithCentroids(at: url, backend: backend, progress: progress).segments
+    }
+
+    func diarizeRecordedAudioWithCentroids(
+        at url: URL,
+        backend: BackendOption? = nil,
+        progress: @escaping @Sendable (Double) async -> Void = { _ in }
+    ) async throws -> RecordedAudioDiarizationResult {
+        do {
+            let result = try await runRecordedAudioDiarizationWithCentroids(at: url, backend: backend, progress: progress)
+            DiarizationOutcomeLog.shared.record(.applied(segments: result.segments.count, speakers: Set(result.segments.map(\.speakerId)).count))
+            return result
+        } catch {
+            DiarizationOutcomeLog.shared.record(.failed(ContentPrivacy.shared.logDescription(error)))
+            throw error
+        }
+    }
+
+    func runRecordedAudioDiarization(
+        at url: URL,
+        backend: BackendOption? = nil,
+        progress: @escaping @Sendable (Double) async -> Void
+    ) async throws -> [TimedSpeakerSegment] {
+        try await runRecordedAudioDiarizationWithCentroids(at: url, backend: backend, progress: progress).segments
+    }
+
+    func runRecordedAudioDiarizationWithCentroids(
+        at url: URL,
+        backend: BackendOption? = nil,
+        progress: @escaping @Sendable (Double) async -> Void
+    ) async throws -> RecordedAudioDiarizationResult {
         try Task.checkCancellation()
         if backend == FluidCatalogModel.lite.option {
-            return try await FluidCatalogRuntime.diarize(url, progress: progress)
+            // Transcribe Lite labels speakers with its own model, which gives no voiceprint centroids.
+            return RecordedAudioDiarizationResult(
+                segments: try await FluidCatalogRuntime.diarize(url, progress: progress),
+                speakerCentroids: [:]
+            )
         }
         guard let diarizerManager, diarizerManager.isAvailable else { throw DiarizerError.notInitialized }
         let session = RecordedAudioDiarizationSession(manager: diarizerManager)
@@ -1860,19 +1904,32 @@ actor TranscriptionCoordinator {
             await progress(window.fraction)
         }
         try Task.checkCancellation()
-        return segments
+        return RecordedAudioDiarizationResult(
+            segments: segments,
+            speakerCentroids: session.speakerCentroids()
+        )
     }
 
     func diarizeSystemAudio(at url: URL, backend: BackendOption? = nil) async throws -> [TimedSpeakerSegment]? {
-        if backend == FluidCatalogModel.lite.option { return try await diarizeRecordedAudio(at: url, backend: backend) }
+        try await diarizeSystemAudioWithCentroids(at: url, backend: backend)?.segments
+    }
+
+    func diarizeSystemAudioWithCentroids(
+        at url: URL,
+        backend: BackendOption? = nil
+    ) async throws -> RecordedAudioDiarizationResult? {
+        if backend == FluidCatalogModel.lite.option {
+            return try await diarizeRecordedAudioWithCentroids(at: url, backend: backend)
+        }
         guard let diarizerManager, diarizerManager.isAvailable else {
             fputs("[muesli-native] diarization not available, skipping\n", stderr)
+            DiarizationOutcomeLog.shared.record(.notLoaded)
             return nil
         }
         fputs("[muesli-native] running speaker diarization on system audio...\n", stderr)
-        let result = try await diarizeRecordedAudio(at: url)
-        let speakerCount = Set(result.map(\.speakerId)).count
-        fputs("[muesli-native] diarization complete: \(result.count) segments, \(speakerCount) speakers\n", stderr)
+        let result = try await diarizeRecordedAudioWithCentroids(at: url)
+        let speakerCount = Set(result.segments.map(\.speakerId)).count
+        fputs("[muesli-native] diarization complete: \(result.segments.count) segments, \(speakerCount) speakers\n", stderr)
         return result
     }
 
@@ -1882,6 +1939,19 @@ actor TranscriptionCoordinator {
 
     func getDiarizerManager() -> DiarizerManager? {
         diarizerManager
+    }
+
+    /// Runs serialized single-clip diarization on the preloaded `DiarizerManager` without
+    /// mutating its shared speaker state. Returns `nil` if the diarizer is not yet available.
+    func diarizeLiveVoiceprintClip(_ samples: [Float]) -> [TimedSpeakerSegment]? {
+        guard let diarizerManager, diarizerManager.isAvailable else { return nil }
+        return try? FluidAudioLiveVoiceprintExtractor.diarizeClip(samples, using: diarizerManager)
+    }
+
+    /// Extracts an L2-normalized centroid for a single live speaker cluster clip.
+    func extractLiveSpeakerCentroid(from samples: [Float]) -> [Float]? {
+        guard let segments = diarizeLiveVoiceprintClip(samples) else { return nil }
+        return FluidAudioLiveVoiceprintExtractor.dominantCentroid(from: segments)
     }
 
     func shutdown() async {
@@ -1968,7 +2038,8 @@ actor TranscriptionCoordinator {
         backend: BackendOption,
         enabled: Bool,
         postProcessorSnapshot: PostProcessorSnapshot,
-        appContext: String? = nil
+        appContext: String? = nil,
+        writing: PhononRefinerPrompt.Context = .none
     ) async -> SpeechTranscriptionResult? {
         guard enabled else {
             Qwen3PostProcessorLogging.logVerbose("Qwen3 post-processor disabled for dictation")
@@ -2018,6 +2089,7 @@ actor TranscriptionCoordinator {
             let cleanup = try await qwen3PostProcessor.processResult(
                 result.text,
                 appContext: appContext,
+                writing: writing,
                 configuration: Qwen3PostProcessor.Configuration(
                     modelURL: postProcessorSnapshot.modelURL,
                     systemPrompt: postProcessorSnapshot.systemPrompt,

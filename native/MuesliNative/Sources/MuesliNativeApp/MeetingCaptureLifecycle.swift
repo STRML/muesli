@@ -39,10 +39,10 @@ final class MeetingCaptureLifecycle: @unchecked Sendable {
     private let microphone: MeetingMicRecording
     private let systemAudio: SystemAudioCapturing
     private let microphoneClock: () -> Int64
-    private let completion = OSAllocatedUnfairLock<() -> Void>(initialState: {})
+    private let completion = LockedCallback<() -> Void>({})
     var onQuiesced: () -> Void {
-        get { completion.withLock { $0 } }
-        set { completion.withLock { $0 = newValue } }
+        get { completion.value }
+        set { completion.value = newValue }
     }
 
     init(microphone: MeetingMicRecording, systemAudio: SystemAudioCapturing,
