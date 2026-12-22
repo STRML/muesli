@@ -82,7 +82,7 @@ $call-board supplier renewal, I need the price locked
 
 ### Any terminal
 
-This works with any agent, or with none. It needs one of `claude`, `codex`, `agy` or `omp` installed and signed in to do the updates. `--model-cli` picks which one, and so which provider gets the transcript. Without it, the board uses the first one it finds, in the order `codex`, `agy`, `claude`, `omp`.
+This works with any agent, or with none. It needs one of `claude`, `codex`, `agy` or `omp` installed and signed in to do the updates. `--model-cli` picks which one does this board's updates. Without it, the board uses the first one it finds, in the order `codex`, `agy`, `claude`, `omp`.
 
 ```sh
 node <checkout>/plugins/call-board/bin/call-board.mjs --model-cli claude --context 'supplier renewal'
@@ -113,8 +113,18 @@ In any harness, tell your agent what to change:
 ## Privacy
 
 - Muesli's transcript is read only after you open the board, and only for the meeting that is recording then, or one that just ended and is still processing.
-- What is sent: the first update sends the call so far, including what was said before you opened the board. Each later update sends the new lines, up to 12 earlier ones, your background, and the board. A failed update is sent again. When there is nothing new, nothing is sent.
-- Where it goes: the model provider your harness uses. For the terminal board, that is the CLI you pick with `--model-cli`.
+- What is sent: every update sends your background, the board, and transcript. The first one covers the call so far, including what was said before you opened the board; a long call is caught up over several updates. Later ones send the new lines and up to 12 earlier ones. A failed update is sent again. When there is nothing new, nothing is sent.
+- Where it goes depends on where the board is open:
+
+  | Board | Updates run through |
+  |---|---|
+  | Claude Code | Haiku, with your Claude Code sign-in |
+  | omp | your `@smol` model, or the chat's model if that one returns an error |
+  | Codex app | `codex exec` with its default settings. A custom provider in your Codex config is not used |
+  | Antigravity app | `agy -p` |
+  | Terminal | the CLI you pick with `--model-cli` |
+
+  If you open the same meeting in two harnesses, either one can do the updates, so the call can go to both providers.
 - A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden.
 - Antigravity keeps each update as a saved conversation, transcript included. To remove them, find their ids with `agy conversations list --sort age --limit 0`, then run `agy conversations clean <id>`. The other harnesses keep no record of updates.
 - The model that reads the transcript gets no tools that can change files, run commands, or send anything.
