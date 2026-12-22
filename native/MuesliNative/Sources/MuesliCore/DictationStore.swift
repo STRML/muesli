@@ -5438,7 +5438,7 @@ public final class DictationStore {
     }
 
     /// The newest meeting still recording or processing. A crash can leave a meeting in either state
-    /// for good, so it counts only if it started, or gained transcript, within `maxIdle`.
+    /// for good, so it counts only if it started, resumed, or gained transcript within `maxIdle`.
     public func currentLiveMeetingID(maxIdle: TimeInterval = 15 * 60) throws -> Int64? {
         let db = try openDatabase()
         defer { sqlite3_close(db) }
@@ -5448,7 +5448,9 @@ public final class DictationStore {
           AND (julianday('now') - MAX(
                 julianday(m.start_time),
                 COALESCE((SELECT julianday(MAX(c.created_at)) FROM meeting_transcript_checkpoints c
-                          WHERE c.meeting_id = m.id), 0))) * 86400 < ?1
+                          WHERE c.meeting_id = m.id), 0),
+                COALESCE((SELECT julianday(r.created_at) FROM meeting_resume_snapshots r
+                          WHERE r.meeting_id = m.id), 0))) * 86400 < ?1
         ORDER BY (m.meeting_status = 'recording') DESC, julianday(m.start_time) DESC, m.id DESC
         LIMIT 1
         """
@@ -5465,16 +5467,16 @@ public final class DictationStore {
         }
     }
 
-    /// Transcript lines of a live meeting that end after `sinceSeconds`, oldest first.
-    public func liveMeetingTranscript(id: Int64, sinceSeconds: Double = 0) throws -> LiveMeetingTranscript? {
+    /// Transcript lines of a live meeting written after line `afterLine`, in the order they were written.
+    public func liveMeetingTranscript(id: Int64, afterLine: Int64 = 0) throws -> LiveMeetingTranscript? {
         guard let meeting = try meeting(id: id) else { return nil }
         let db = try openDatabase()
         defer { sqlite3_close(db) }
         let sql = """
-        SELECT timestamp_label, speaker, start_seconds, end_seconds, text
+        SELECT id, timestamp_label, speaker, start_seconds, end_seconds, text
         FROM meeting_transcript_checkpoints
-        WHERE meeting_id = ?1 AND trim(text) <> ''
-        ORDER BY start_seconds ASC, id ASC
+        WHERE meeting_id = ?1 AND id > ?2 AND trim(text) <> ''
+        ORDER BY id ASC
         """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
@@ -5482,23 +5484,23 @@ public final class DictationStore {
         }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_int64(statement, 1, id)
-        var entries: [LiveTranscriptCheckpointEntry] = []
+        sqlite3_bind_int64(statement, 2, afterLine)
+        var lines: [LiveMeetingTranscript.Line] = []
         while true {
             let step = sqlite3_step(statement)
             if step == SQLITE_DONE { break }
             guard step == SQLITE_ROW else { throw lastError(db) }
-            entries.append(LiveTranscriptCheckpointEntry(
-                timestampLabel: stringColumn(statement, index: 0),
-                speaker: stringColumn(statement, index: 1),
-                startSeconds: sqlite3_column_double(statement, 2),
-                endSeconds: sqlite3_column_double(statement, 3),
-                text: stringColumn(statement, index: 4).trimmingCharacters(in: .whitespacesAndNewlines)
-            ))
+            lines.append(.init(id: sqlite3_column_int64(statement, 0), entry: LiveTranscriptCheckpointEntry(
+                timestampLabel: stringColumn(statement, index: 1),
+                speaker: stringColumn(statement, index: 2),
+                startSeconds: sqlite3_column_double(statement, 3),
+                endSeconds: sqlite3_column_double(statement, 4),
+                text: stringColumn(statement, index: 5).trimmingCharacters(in: .whitespacesAndNewlines)
+            )))
         }
         return LiveMeetingTranscript(
             meetingID: id, title: meeting.title, startTime: meeting.startTime,
-            status: meeting.status, throughSeconds: entries.map(\.endSeconds).max() ?? 0,
-            entries: entries.filter { $0.endSeconds > sinceSeconds }
+            status: meeting.status, lines: lines
         )
     }
 

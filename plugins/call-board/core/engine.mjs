@@ -6,7 +6,8 @@
 
 import { applyEdit, applyReply, emptyBoard, isEmptyEdit, parseReply, promptFor, REPLY_SCHEMA, SYSTEM, toggleAsked } from './board.mjs'
 
-const OVERLAP_SECONDS = 30
+// Lines read again with each pass, so a question and its answer are seen together.
+const CONTEXT_LINES = 12
 // Longer than any front end lets a model run.
 const LEASE_MS = 120_000
 const LOCK_TRIES = 50
@@ -31,17 +32,24 @@ export function createEngine({ io, complete, id, now = Date.now }) {
   let isFollowing = false
   let tokens = 0
 
-  const live = async (binary, since) => {
+  const live = async (binary, afterLine) => {
     try {
-      const ran = await io.run([binary, 'meetings', 'live', '--since-seconds', String(since)])
+      const ran = await io.run([binary, 'meetings', 'live', '--after-line', String(afterLine)])
       const reply = JSON.parse(ran.stdout)
-      const folder = String(reply.meta?.dbPath ?? '').split('/').at(-2) ?? ''
-      return reply.ok ? { ...reply.data, install: folder.replace(/\W/g, '') || 'Muesli' } : null
+      return reply.ok ? { ...reply.data, database: reply.meta.dbPath } : null
     } catch {
       return null
     }
   }
-  const keyOf = ({ install, meeting }) => `${install}-${meeting.id}-${meeting.startTime.replace(/\D/g, '')}`
+  // Meeting ids are only unique within one database.
+  const keyOf = ({ database, meeting }) =>
+    [database.slice(-150), meeting.id, meeting.startTime].map(part => String(part).replace(/\W+/g, '-')).join('-').replace(/^-/, '')
+
+  // Muesli gives no title or id for a private meeting, so any private answer hides this board until its own meeting is live again.
+  const notePrivacy = (s, data) => {
+    if (data?.state === 'private') s.isPrivate = true
+    if (data?.state === 'live' && keyOf(data) === s.key) s.isPrivate = false
+  }
 
   // Several builds can be installed. The one recording wins; a private call is reported, never skipped.
   const findLive = async () => {
@@ -50,6 +58,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     for (const binary of binaries) {
       const data = await live(binary, 0)
       if (data) found.push({ binary, data })
+      if (session?.cli === binary) notePrivacy(session, data)
     }
     if (found.length === 0) throw new CallBoardError(NO_CLI)
     const isLive = f => f.data.state === 'live'
@@ -65,6 +74,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       return null
     }
   }
+  const isOnDisk = async s => (await io.run(['/bin/ls', s.path])).exitCode === 0
 
   // Another agent's session can have the same board open. The lock is a file holding its owner's token. One that a
   // crash left behind is cleared after about five seconds, and an owner that lost it that way does not save.
@@ -94,10 +104,11 @@ export function createEngine({ io, complete, id, now = Date.now }) {
 
   // Changes go through one queue and are applied to the file as it is now, so a slow model reply
   // cannot undo a question the person marked while it ran.
-  const mutate = (s, change) => {
+  const mutate = (s, change, start = null) => {
     const next = writes.then(() => withLock(s, async isMine => {
       const before = await load(s)
-      const after = change(before)
+      if (!before && (!start || (await isOnDisk(s)))) throw new CallBoardError(`The board file is missing or unreadable: ${s.path}`)
+      const after = change(before ?? start)
       const draft = `${s.path}.${id}.tmp`
       await io.write(draft, JSON.stringify(after, null, 1))
       if (!(await isMine())) {
@@ -111,21 +122,12 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     writes = next.catch(() => {})
     return next
   }
-  const mutateExisting = (s, change) => mutate(s, board => {
-    if (!board) throw new CallBoardError('The board file is missing or unreadable. Start the board again.')
-    return change(board)
-  })
 
   const requireStarted = () => {
     if (!session) throw new CallBoardError('The call board is not open. Open it first.')
     return session
   }
 
-  // Muesli gives no title or id for a private meeting, so any private answer hides this board until its own meeting is live again.
-  const notePrivacy = (s, data) => {
-    if (data?.state === 'private') s.isPrivate = true
-    if (data?.state === 'live' && keyOf(data) === s.key) s.isPrivate = false
-  }
   const requireVisible = async () => {
     const s = requireStarted()
     notePrivacy(s, await live(s.cli, Number.MAX_SAFE_INTEGER))
@@ -143,15 +145,8 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     return end === -1 ? lines : lines.slice(0, Math.max(1, end))
   }
 
-  const nameOf = line => `${line.speaker} ${line.startSeconds} ${line.endSeconds}`
-  const hasNew = (lines, { recent }) => lines.some(line => !recent.includes(nameOf(line)))
-
   const follow = async s => {
-    const through = (await load(s))?.through ?? 0
-    let data = await live(s.cli, Math.max(0, through - OVERLAP_SECONDS))
-    // Resuming a meeting starts its transcript clock again.
-    const isRestarted = data?.throughSeconds < through
-    if (isRestarted) data = await live(s.cli, 0)
+    const data = await live(s.cli, Math.max(0, ((await load(s))?.lastLine ?? 0) - CONTEXT_LINES))
     notePrivacy(s, data)
     if (s.isPrivate) return PAUSED
     if (!data) return 'Muesli not answering'
@@ -161,18 +156,18 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     if (heldByOther(board)) return 'live, updated by another session'
 
     const lines = takeLines(data.lines)
-    if (!hasNew(lines, board)) return data.meeting.status === 'recording' ? 'live' : 'call ended'
+    const lastLine = lines.at(-1)?.id ?? 0
+    if (lastLine <= board.lastLine) return data.meeting.status === 'recording' ? 'live' : 'call ended'
 
-    const claimed = await mutateExisting(s, b => (heldByOther(b) ? b : { ...b, updater: { id, at: now() } }))
+    const claimed = await mutate(s, b => (heldByOther(b) ? b : { ...b, updater: { id, at: now() } }))
     if (claimed.updater?.id !== id) return 'live, updated by another session'
-    if (!hasNew(lines, claimed)) return 'live'
-    const reply = parseReply(await complete({ system: SYSTEM, prompt: promptFor(claimed, lines), schema: REPLY_SCHEMA }))
-    const end = Math.max(isRestarted ? 0 : claimed.through, ...lines.map(line => line.endSeconds))
-    const saved = await mutateExisting(s, b => (b.updater?.id !== id ? b : {
+    if (lastLine <= claimed.lastLine) return 'live'
+    const spoken = lines.toSorted((a, b) => a.startSeconds - b.startSeconds)
+    const reply = parseReply(await complete({ system: SYSTEM, prompt: promptFor(claimed, spoken), schema: REPLY_SCHEMA }))
+    const saved = await mutate(s, b => (b.updater?.id !== id ? b : {
       ...applyReply(b, reply, claimed),
-      through: end,
-      recent: lines.filter(line => line.endSeconds > end - OVERLAP_SECONDS).map(nameOf),
-      updated: lines.at(-1).time.slice(0, 5),
+      lastLine,
+      updated: spoken.at(-1).time.slice(0, 5),
       updater: { id, at: now() },
     }))
     return saved.updater?.id === id ? 'live' : 'live, updated by another session'
@@ -191,7 +186,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       const key = keyOf(data)
       const s = { cli: binary, key, path: `${dir}/${key}.json`, isPrivate: false }
       const change = isEmptyEdit(edit) ? b => b : b => applyEdit(b, edit)
-      const board = await mutate(s, b => change(b ?? emptyBoard(data.meeting)))
+      const board = await mutate(s, change, emptyBoard(data.meeting))
       session = s
       status = 'live'
       return board
@@ -204,11 +199,11 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     },
 
     async update(edit) {
-      return mutateExisting(await requireVisible(), b => applyEdit(b, edit))
+      return mutate(await requireVisible(), b => applyEdit(b, edit))
     },
 
     async toggle(questionId) {
-      return mutateExisting(await requireVisible(), b => toggleAsked(b, questionId))
+      return mutate(await requireVisible(), b => toggleAsked(b, questionId))
     },
 
     /** One pass. Safe to call on a timer: passes never overlap, and a quiet call costs no model request. */

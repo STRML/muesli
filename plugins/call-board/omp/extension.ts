@@ -73,7 +73,9 @@ export default function callBoard(pi: ExtensionAPI) {
 			await draw(ctx);
 		},
 		all: async () => {
-			pi.sendMessage({ customType: WIDGET, content: asText(await openBoard()), display: true, attribution: "user" }, { triggerTurn: false });
+			const board = await openBoard();
+			shown = numbered(board).map(question => question.id);
+			pi.sendMessage({ customType: WIDGET, content: asText(board), display: true, attribution: "user" }, { triggerTurn: false });
 		},
 		asked: async (ctx, rest) => {
 			await openBoard();

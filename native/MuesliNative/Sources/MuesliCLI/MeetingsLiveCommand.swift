@@ -17,6 +17,7 @@ struct LiveMeetingPayload: Encodable {
     }
 
     struct Line: Encodable {
+        let id: Int64
         let time: String
         let speaker: String
         let startSeconds: Double
@@ -26,13 +27,12 @@ struct LiveMeetingPayload: Encodable {
 
     let state: State
     var meeting: Meeting?
-    var throughSeconds: Double?
     var lines: [Line] = []
 
-    static func read(_ store: DictationStore, sinceSeconds: Double) throws -> LiveMeetingPayload {
+    static func read(_ store: DictationStore, afterLine: Int64) throws -> LiveMeetingPayload {
         guard let id = try store.currentLiveMeetingID() else { return .init(state: .none) }
         guard !CLIPrivacy.isPrivate(store, id: id) else { return .init(state: .isPrivate) }
-        guard let live = try store.liveMeetingTranscript(id: id, sinceSeconds: sinceSeconds) else {
+        guard let live = try store.liveMeetingTranscript(id: id, afterLine: afterLine) else {
             return .init(state: .none)
         }
         // The user can mark the meeting private while the transcript is being read.
@@ -40,9 +40,9 @@ struct LiveMeetingPayload: Encodable {
         return .init(
             state: .live,
             meeting: .init(id: live.meetingID, title: live.title, startTime: live.startTime, status: live.status.rawValue),
-            throughSeconds: live.throughSeconds,
-            lines: live.entries.map {
-                .init(time: $0.timestampLabel, speaker: $0.speaker, startSeconds: $0.startSeconds, endSeconds: $0.endSeconds, text: $0.text)
+            lines: live.lines.map { line in
+                let entry = line.entry
+                return .init(id: line.id, time: entry.timestampLabel, speaker: entry.speaker, startSeconds: entry.startSeconds, endSeconds: entry.endSeconds, text: entry.text)
             }
         )
     }
@@ -51,16 +51,16 @@ struct LiveMeetingPayload: Encodable {
 struct MeetingsLiveCommand: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "live", abstract: "Read the transcript of the meeting being recorded now.")
     @OptionGroup var global: GlobalOptions
-    @Option(name: .long, help: "Return only lines that end after this many seconds of audio.") var sinceSeconds: Double = 0
+    @Option(name: .long, help: "Return only lines written after the line with this id.") var afterLine: Int64 = 0
 
     func run() throws {
-        guard sinceSeconds >= 0 else {
-            throw CLIError.invalidInput("--since-seconds must be zero or greater.", fix: "Pass the endSeconds of the last line you read.")
+        guard afterLine >= 0 else {
+            throw CLIError.invalidInput("--after-line must be zero or greater.", fix: "Pass the id of the last line you read.")
         }
         let context = CLIContext(options: global)
         try ensureDatabaseAvailable(context, command: "muesli-cli meetings live")
         let (payload, warnings) = try withMigration(context) {
-            try LiveMeetingPayload.read(context.store, sinceSeconds: sinceSeconds)
+            try LiveMeetingPayload.read(context.store, afterLine: afterLine)
         }
         emitSuccess(command: "muesli-cli meetings live", data: payload, dbPath: context.databaseURL, warnings: warnings)
     }

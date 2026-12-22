@@ -6,7 +6,7 @@ import { createEngine } from '../core/engine.mjs'
 import { boardLines } from '../core/text.mjs'
 
 const MEETING = { id: 7, title: 'Bakery supplier', startTime: '2026-01-05T10:00:00Z', status: 'recording' }
-const line = (text, endSeconds) => ({ time: '10:00:05', speaker: 'Others', startSeconds: endSeconds - 4, endSeconds, text })
+const line = (text, id, endSeconds = id) => ({ id, time: '10:00:05', speaker: 'Others', startSeconds: endSeconds - 4, endSeconds, text })
 const ask = (id, priority = 'low') => ({ op: 'ask', id, topic: id, text: 'How much?', priority })
 
 function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map(), id = 'a', installs } = {}) {
@@ -22,6 +22,7 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
           files.set(argv[3], files.get(argv[2]))
           files.delete(argv[2])
         }
+        if (argv[0] === '/bin/ls') return { exitCode: files.has(argv[1]) ? 0 : 1, stdout: '' }
         if (argv[0] === '/bin/ln') {
           if (files.has(argv[2])) return { exitCode: 1, stdout: '' }
           files.set(argv[2], files.get(argv[1]))
@@ -31,11 +32,11 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
         if (installs) {
           const meeting = installs[argv[0].match(/(\w+)\.app/)[1]]
           if (!meeting) throw new Error('ENOENT')
-          return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { ...w.data, meeting } }) }
+          return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { ...w.data, meeting }, meta: { dbPath: w.db } }) }
         }
         if (w.data instanceof Error) throw w.data
         const since = Number(argv[4])
-        const shown = w.data.lines ? { ...w.data, lines: w.data.lines.filter(l => l.endSeconds > since) } : w.data
+        const shown = w.data.lines ? { ...w.data, lines: w.data.lines.filter(l => l.id > since) } : w.data
         return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: shown, meta: { dbPath: w.db } }) }
       },
       async read(path) {
@@ -53,7 +54,7 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
   })
   return w
 }
-const liveData = (...lines) => ({ state: 'live', meeting: MEETING, lines, throughSeconds: Math.max(0, ...lines.map(l => l.endSeconds)) })
+const liveData = (...lines) => ({ state: 'live', meeting: MEETING, lines })
 
 test('no meeting, a private meeting and a missing CLI each refuse with their reason and write nothing', async () => {
   for (const [data, reason] of [
@@ -74,7 +75,7 @@ test('new transcript becomes board changes, and quiet time costs no model call',
   assert.equal(await w.engine.tick(), 'live')
   const board = await w.engine.board()
   assert.equal(board.now, 'Prices')
-  assert.equal(board.through, 12)
+  assert.equal(board.lastLine, 12)
   assert.equal(board.questions[0].priority, 'high')
   assert.match(w.prompts[0], /Renewal call/)
   assert.match(w.prompts[0], /Flour went up/)
@@ -88,10 +89,10 @@ test('a model error or bad JSON keeps the board and reads the same lines again',
   assert.match(await w.engine.tick(), /retrying \(rate limited\)/)
   w.reply = 'sorry, no'
   assert.match(await w.engine.tick(), /retrying/)
-  assert.equal((await w.engine.board()).through, 0)
+  assert.equal((await w.engine.board()).lastLine, 0)
   w.reply = { now: 'Greeting', changes: [] }
   assert.equal(await w.engine.tick(), 'live')
-  assert.equal((await w.engine.board()).through, 12)
+  assert.equal((await w.engine.board()).lastLine, 12)
 })
 
 test('a question marked asked while the model is thinking stays asked', async () => {
@@ -139,7 +140,7 @@ test('a reply that arrives after another meeting is opened stays out of that boa
   await w.engine.tick()
   const board = await w.engine.board()
   assert.equal(board.title, 'Oven repair')
-  assert.deepEqual([board.through, board.questions.length], [0, 0])
+  assert.deepEqual([board.lastLine, board.questions.length], [0, 0])
 })
 
 test('a reply does not undo what the person changed while it ran', async () => {
@@ -156,7 +157,7 @@ test('a reply does not undo what the person changed while it ran', async () => {
   assert.equal(board.answered[0].id, 'asked')
 })
 
-const LOCK = '/boards/MuesliDev-7-20260105100000.json.lock'
+const LOCK = '/boards/home-x-Library-Application-Support-MuesliDev-muesli-db-7-2026-01-05T10-00-00Z.json.lock'
 
 test('two sessions that start together make one model call', async () => {
   const files = new Map()
@@ -165,7 +166,7 @@ test('two sessions that start together make one model call', async () => {
   await Promise.all([a.engine.tick(), b.engine.tick()])
   assert.equal(a.prompts.length + b.prompts.length, 1)
   assert.equal((await b.engine.board()).title, 'Renewal')
-  assert.deepEqual([...files.keys()], ['/boards/MuesliDev-7-20260105100000.json'])
+  assert.deepEqual([...files.keys()], ['/boards/home-x-Library-Application-Support-MuesliDev-muesli-db-7-2026-01-05T10-00-00Z.json'])
 })
 
 test('a lock left by a crash is cleared, and a session that lost its lock does not save', async () => {
@@ -219,7 +220,7 @@ test('a line that arrives late with an earlier end time is still read', async ()
   const w = world({ data: liveData(line('Flour', 60)) })
   await w.engine.open()
   await w.engine.tick()
-  w.data = liveData(line('My own words', 55), line('Flour', 60))
+  w.data = liveData(line('Flour', 60), line('My own words', 61, 29))
   await w.engine.tick()
   await w.engine.tick()
   assert.equal(w.prompts.length, 2)
@@ -230,10 +231,10 @@ test('a resumed recording, whose clock starts again, is read from its beginning'
   const w = world({ data: liveData(line('Flour', 600)) })
   await w.engine.open()
   await w.engine.tick()
-  w.data = liveData(line('Back again', 8))
+  w.data = liveData(line('Back again', 601, 70))
   await w.engine.tick()
   assert.match(w.prompts[1], /Back again/)
-  assert.equal((await w.engine.board()).through, 8)
+  assert.equal((await w.engine.board()).lastLine, 601)
 })
 
 test('an install that is recording wins over one still processing its last meeting', async () => {
@@ -241,10 +242,27 @@ test('an install that is recording wins over one still processing its last meeti
   assert.equal((await w.engine.open()).title, 'Bakery supplier')
 })
 
-test('two Muesli installs never share a board', async () => {
+test('reopening after the meeting was marked private hides the board that was open', async () => {
+  const w = world({ data: liveData() })
+  await w.engine.open()
+  w.data = { state: 'private', lines: [] }
+  await assert.rejects(w.engine.open(), /private/)
+  assert.equal(await w.engine.board(), null)
+})
+
+test('a board that is there but cannot be read is reported, never replaced', async () => {
+  const w = world({ data: liveData() })
+  await w.engine.open({ title: 'Renewal' })
+  const [path] = w.files.keys()
+  w.files.set(path, '{"title": "Rene')
+  await assert.rejects(w.engine.open(), /unreadable/)
+  assert.equal(w.files.get(path), '{"title": "Rene')
+})
+
+test('two Muesli databases never share a board', async () => {
   const files = new Map()
   const [a, b] = ['a', 'b'].map(id => world({ data: liveData(), files, id }))
-  b.db = '/home/x/Library/Application Support/Muesli/muesli.db'
+  b.db = '/home/x/Library/Application Support/MuesliDev/copy.db'
   await a.engine.open()
   await b.engine.open()
   assert.equal(files.size, 2)
@@ -278,7 +296,7 @@ test('joining late reads a long transcript in parts without skipping any', async
   const w = world({ data: liveData(...lines) })
   await w.engine.open()
   for (let i = 0; i < 10; i++) await w.engine.tick()
-  assert.equal((await w.engine.board()).through, 18_000)
+  assert.equal((await w.engine.board()).lastLine, 18_000)
   const seen = w.prompts.join('\n')
   for (const i of [0, 150, 299]) assert.ok(seen.includes(`Others: ${i} word`))
   assert.ok(w.prompts.every(p => p.length < 70_000))
@@ -293,10 +311,12 @@ test('the model adds one question per reply and cannot exceed the high-priority 
 
 test('malformed changes are ignored', () => {
   const board = emptyBoard(MEETING)
-  for (const bad of [null, {}, { op: 'constructor', id: 'x' }, { op: 'ask', id: '' }, { op: 'ask', id: 'x' }, { op: 'answer', id: 5 }]) {
+  for (const bad of [null, {}, { op: 'constructor', id: 'x' }, { op: 'ask', id: '' }, { op: 'ask', id: 'x' }, { op: 'answer', id: 5 }, { op: ['drop'], id: 'x' }]) {
     assert.deepEqual(applyChanges(board, [bad]), board)
   }
   assert.throws(() => parseReply('{"now":"x"}'))
+  const [{ id }] = applyChanges(board, [ask(`${'x'.repeat(79)} y`)]).questions
+  assert.equal(id, 'x'.repeat(79))
 })
 
 test('an edit that cannot be applied says so instead of vanishing', () => {

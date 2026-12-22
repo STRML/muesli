@@ -10,8 +10,7 @@ export const emptyBoard = meeting => ({
   meeting: { id: meeting.id, title: meeting.title, startTime: meeting.startTime },
   title: clip(meeting.title) || 'Live call',
   context: '',
-  through: 0,
-  recent: [],
+  lastLine: 0,
   updated: '',
   now: '',
   questions: [],
@@ -23,7 +22,7 @@ export const emptyBoard = meeting => ({
 
 // Words come from speech and models, so control characters go before any renderer sees them.
 const clip = (value, max = MAX_TEXT) =>
-  typeof value === 'string' ? value.replace(/\p{Cc}+/gu, ' ').trim().slice(0, max) : ''
+  typeof value === 'string' ? value.replace(/\p{Cc}+/gu, ' ').trim().slice(0, max).trimEnd() : ''
 const without = (items, id) => items.filter(item => item.id !== id)
 const upsert = (items, item) =>
   items.some(one => one.id === item.id)
@@ -61,7 +60,7 @@ export const OPS = Object.keys(APPLY)
 
 function readChange(raw) {
   const change = { op: raw?.op, id: clip(raw?.id, 80), topic: clip(raw?.topic), text: clip(raw?.text), priority: raw?.priority }
-  if (!Object.hasOwn(APPLY, change.op) || !change.id) return null
+  if (typeof change.op !== 'string' || !Object.hasOwn(APPLY, change.op) || !change.id) return null
   if (NEEDS_WORDS.has(change.op) && !change.topic && !change.text) return null
   return change
 }

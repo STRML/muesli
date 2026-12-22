@@ -2,8 +2,7 @@ export type Item = { id: string; topic: string; text: string; priority?: 'high' 
 export type Board = {
   title: string
   context: string
-  through: number
-  recent: string[]
+  lastLine: number
   updated: string
   now: string
   questions: Item[]

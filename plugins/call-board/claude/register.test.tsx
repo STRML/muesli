@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 const MEETING = { id: 7, title: 'Bakery supplier', startTime: '2026-01-05T10:00:00Z', status: 'recording' }
-const LINE = { time: '10:00:05', speaker: 'Others', startSeconds: 0, endSeconds: 5, text: 'Flour went up' }
+const LINE = { id: 1, time: '10:00:05', speaker: 'Others', startSeconds: 0, endSeconds: 5, text: 'Flour went up' }
 const REPLY = { now: 'Prices', changes: [{ op: 'ask', id: 'flour', topic: 'Flour', text: 'Until when?', priority: 'high' }] }
 
 const host = (on: any, data: object) => {
@@ -18,8 +18,9 @@ const host = (on: any, data: object) => {
   on('process.run', (_: unknown, e: any) => {
     const [bin, , from, to] = e.argv
     if (bin === '/bin/mv') files.set(to, files.get(from)!)
+    if (bin === '/bin/ls') return { value: { exitCode: files.has(e.argv[1]) ? 0 : 1, stdout: '', stderr: '' } }
     if (bin === '/bin/ln') files.set(from, files.get(e.argv[1])!)
-    return { value: { exitCode: 0, stdout: bin === '/m' ? JSON.stringify({ ok: true, data }) : '', stderr: '' } }
+    return { value: { exitCode: 0, stdout: bin === '/m' ? JSON.stringify({ ok: true, data, meta: { dbPath: '/h/muesli.db' } }) : '', stderr: '' } }
   })
   on('model.complete', () => (seen.models++, { value: { isAnswered: true, text: JSON.stringify(REPLY) } }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
