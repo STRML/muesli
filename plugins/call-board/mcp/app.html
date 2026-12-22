@@ -88,7 +88,7 @@ function draw(state) {
     main.replaceChildren(el('button', { id: 'open', type: 'button', onclick: () => callTool('open_call_board') }, 'Open the board for this call'))
     return
   }
-  head.textContent = [board.title, board.updated && `updated ${board.updated}`, status].filter(Boolean).join(', ')
+  head.textContent = headingOf(board, status)
   const shown = sections(board)
   main.replaceChildren(
     ...(board.now ? [el('div', {}, `Now: ${board.now}`)] : []),

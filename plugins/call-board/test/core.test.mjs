@@ -41,6 +41,7 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
         w.onRead?.()
         const isOther = option('--meeting') && w.data.meeting && w.data.meeting.id !== option('--meeting')
         const data = isOther ? { state: 'none', lines: [] } : w.data
+        w.reads?.push(data.lines?.filter(l => l.id > option('--after-line')).length)
         const shown = data.lines ? { ...data, lines: data.lines.filter(l => l.id > option('--after-line')) } : data
         return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: shown, meta: { dbPath: w.db } }) }
       },
@@ -265,13 +266,16 @@ test('an open that turns private at the last moment leaves nothing following the
 })
 
 test('an edit or a click for one call is refused on the board of the next, and says which board is open', async () => {
-  const w = world({ data: liveData() })
+  const w = world({ data: liveData(line('hello', 12)) })
   await w.engine.open({ changes: [ask('price')] })
   for (const stale of [undefined, '6-abc']) {
     await assert.rejects(w.engine.update({ board: stale, title: 'Old' }), new RegExp(KEY))
     await assert.rejects(w.engine.toggle(stale, 'price'), /Nothing was changed/)
   }
-  await assert.rejects(w.engine.open({ board: '6-abc', title: 'Old' }), /Nothing was changed/)
+  w.reads = []
+  await assert.rejects(w.engine.open({ board: '6-abc', title: 'Old' }), error => /Nothing was changed/.test(error.message) && !/Bakery/.test(error.message))
+  assert.deepEqual(w.reads, [0], 'the transcript of a call nobody asked for is not read')
+  await assert.rejects(w.engine.open({ changes: [{ op: 'drop', id: 'price' }] }), new RegExp(KEY))
   const board = await w.engine.board()
   assert.deepEqual([board.title, board.questions[0].asked ?? false], ['Bakery supplier', false])
 })
@@ -451,6 +455,11 @@ test('an answered question leaves the ask list, and numbers follow what is shown
   assert.deepEqual(numbered(board).map(q => q.id), ['high', 'low'])
   board = applyChanges(board, [{ op: 'answer', id: 'high', topic: 'Flour', text: 'Nine percent' }])
   assert.deepEqual(sections(board).map(s => s.key), ['low', 'answered'])
+})
+
+test('a renamed board still names the recording it follows', () => {
+  const board = applyEdit(emptyBoard(MEETING, KEY), { title: 'Renewal' })
+  assert.equal(boardLines(board, 'live')[0], 'Renewal, Bakery supplier, live')
 })
 
 test('text boards fit the width and strip terminal control codes from call text', () => {

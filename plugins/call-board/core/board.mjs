@@ -8,7 +8,7 @@ const MAX_CONTEXT = 4000
 export const emptyBoard = (meeting, key) => ({
   version: 1,
   key,
-  meeting: { id: meeting.id, title: meeting.title, startTime: meeting.startTime },
+  meeting: { id: meeting.id, title: clip(meeting.title), startTime: meeting.startTime },
   title: clip(meeting.title) || 'Live call',
   context: '',
   lastLine: 0,
@@ -190,6 +190,10 @@ export function promptFor(board, lines) {
     `TRANSCRIPT (the first lines may repeat ones the board already covers)\n${lines.map(l => `[${l.time}] ${l.speaker}: ${l.text}`).join('\n')}`,
   ].join('\n\n')
 }
+
+/** The board's top line. A board renamed by the user still names the recording it follows. */
+export const headingOf = ({ title, meeting, updated }, status) =>
+  [title, meeting.title !== title && meeting.title, updated && `updated ${updated}`, status].filter(Boolean).join(', ')
 
 /** What every renderer draws, in order. Items of a section with `canToggle` can be marked asked. */
 export function sections(board) {

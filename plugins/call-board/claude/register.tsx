@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { EDIT_SCHEMA, sections } from '../core/board.mjs'
+import { EDIT_SCHEMA, headingOf, sections } from '../core/board.mjs'
 import { createEngine } from '../core/engine.mjs'
 import type { Complete, Engine } from '../core/engine.mjs'
 import { boardLines } from '../core/text.mjs'
@@ -131,7 +131,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
-          <Text dimColor>{[b.title, b.updated && `updated ${b.updated}`, live].filter(Boolean).join(', ')}</Text>
+          <Text dimColor>{headingOf(b, live)}</Text>
           {b.now !== '' && <Text>Now: {b.now}</Text>}
         </Box>
         {shown.length === 0 && <Text dimColor>Listening. Questions and answers show up here.</Text>}

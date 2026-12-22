@@ -72,12 +72,13 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     return false
   }
 
+  // Finds the meeting without reading its transcript: it may not be the one the user means.
   // Several builds can be installed. The one recording wins; a private call is reported, never skipped.
   const findLive = async () => {
     const binaries = io.env.cli ? [io.env.cli] : APPS.map(app => `/Applications/${app}.app/Contents/MacOS/muesli-cli`)
     const found = []
     for (const binary of binaries) {
-      const data = await live(binary)
+      const data = await live(binary, '--after-line', Number.MAX_SAFE_INTEGER)
       if (data) found.push({ binary, data })
     }
     if (found.length === 0) throw new CallBoardError(NO_CLI)
@@ -166,7 +167,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
   }
   // The next call can start while an agent or a click still means this one.
   const requireBoard = (board, key) => {
-    if (key === board.key) return
+    if (key && key === board.key) return
     throw new CallBoardError(`Nothing was changed. The open board is ${board.key}, "${board.title}". Send that id as "board" only if the change is for that call.`)
   }
   // Privacy is checked again after the change, because its result is shown.
@@ -228,10 +229,12 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       if (made.exitCode !== 0) throw new CallBoardError(`Could not create ${dir}.`)
       const { meeting, database } = data
       const s = { cli: binary, meeting, path: `${dir}/${encodeURIComponent(database).slice(-180)}-${meeting.id}.json` }
+      const fresh = emptyBoard(meeting, `${meeting.id}-${now().toString(36)}`)
       const board = await mutate(s, b => {
-        if (edit?.board) requireBoard(b, edit.board)
+        if (edit?.board && edit.board !== b.key) throw new CallBoardError('Nothing was changed. That board is not for the call recording now.')
+        if (b !== fresh && edit?.changes?.length) requireBoard(b, edit.board)
         return isEmptyEdit(edit) ? b : applyEdit(b, edit)
-      }, emptyBoard(meeting, `${meeting.id}-${now().toString(36)}`))
+      }, fresh)
       await requireVisible(s)
       session = s
       status = 'live'

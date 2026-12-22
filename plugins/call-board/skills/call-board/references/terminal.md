@@ -2,7 +2,7 @@
 
 `bin/call-board.mjs` in this plugin draws the board in a terminal pane. It is two folders up from this skill's folder: `<skill folder>/../../bin/call-board.mjs`. Resolve that to an absolute path first.
 
-1. Run `node <path> show`. It starts the board for the call that is recording and prints it. The first line is the board's id. Check that the title is the call the user means.
+1. If a tool already opened a board, run `node <path> show --board <id>` with the id from its result. Otherwise run `node <path> show`. It starts the board for the call that is recording and prints it. The first line is the board's id. Check that the title is the call the user means.
 2. Put it beside the chat, using the first of these that fits:
 
    | The terminal is | Run |

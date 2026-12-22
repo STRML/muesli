@@ -1,6 +1,6 @@
 // The board as lines of text, for terminals and for agents to read.
 
-import { sections } from './board.mjs'
+import { headingOf, sections } from './board.mjs'
 
 // Item text comes from a call transcript, so control characters are removed before it reaches a terminal.
 const clean = text => String(text).replace(/\p{Cc}/gu, ' ')
@@ -23,8 +23,7 @@ function wrap(text, width, indent) {
 export function boardLines(board, status, { width = 80, color = false, ids = false } = {}) {
   const bold = text => (color ? `\x1b[1m${text}\x1b[22m` : text)
   const dim = text => (color ? `\x1b[2m${text}\x1b[22m` : text)
-  const heading = [clean(board.title), board.updated && `updated ${board.updated}`, status].filter(Boolean).join(', ')
-  const lines = [...(ids ? [`Board ${board.key}`] : []), ...wrap(heading, width, '').map(dim)]
+  const lines = [...(ids ? [`Board ${board.key}`] : []), ...wrap(clean(headingOf(board, status)), width, '').map(dim)]
   const top = lines.length
   if (board.now) lines.push(...wrap(`Now: ${clean(board.now)}`, width, '  '))
   let number = 0
