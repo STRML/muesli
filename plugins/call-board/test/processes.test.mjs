@@ -93,8 +93,10 @@ test('the terminal board applies an edit and prints it, and refuses a private me
   })
   await setCall(LIVE)
   const edit = { title: 'Renewal', changes: [{ op: 'agenda', id: 'dates', topic: 'Delivery dates' }] }
-  assert.match((await run(['update'], JSON.stringify(edit))).text, /STILL ON THE AGENDA \(1\)\n○ Delivery dates \[dates\]/)
-  assert.match((await run(['show'])).text, /^Renewal/)
+  assert.match((await run(['update'], JSON.stringify(edit))).text, /needs --meeting/)
+  assert.match((await run(['update', '--meeting', '6'], JSON.stringify(edit))).text, /Meeting 6 is over/)
+  assert.match((await run(['update', '--meeting', '7'], JSON.stringify(edit))).text, /STILL ON THE AGENDA \(1\)\n○ Delivery dates \[dates\]/)
+  assert.match((await run(['show'])).text, /^Meeting 7\nRenewal/)
   await setCall({ state: 'private', lines: [] })
   const refused = await run(['show'])
   assert.equal(refused.code, 1)

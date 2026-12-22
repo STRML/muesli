@@ -7,11 +7,11 @@ export type IO = {
   read(path: string): Promise<string>
   write(path: string, text: string): Promise<void>
 }
-export type Complete = (request: { system: string; prompt: string; schema: Record<string, unknown> }) => Promise<string>
+export type Complete = (request: { system: string; prompt: string; schema: Record<string, unknown>; canSend: () => Promise<boolean> }) => Promise<string>
 export type Engine = {
   readonly isOpen: boolean
   readonly status: string
-  open(edit?: object): Promise<Board>
+  open(edit?: object, meetingId?: number): Promise<Board>
   board(): Promise<Board | null>
   update(edit: object): Promise<Board>
   toggle(id: string): Promise<Board>

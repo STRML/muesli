@@ -32,6 +32,7 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
         if (installs) {
           const meeting = installs[argv[0].match(/(\w+)\.app/)[1]]
           if (!meeting) throw new Error('ENOENT')
+          if (meeting === 'private') return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { state: 'private', lines: [] }, meta: { dbPath: w.db } }) }
           return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { ...w.data, meeting }, meta: { dbPath: w.db } }) }
         }
         if (w.data instanceof Error) throw w.data
@@ -243,6 +244,39 @@ test('a resumed recording, whose clock starts again, is read from its beginning'
 test('an install that is recording wins over one still processing its last meeting', async () => {
   const w = world({ data: liveData(), installs: { Muesli: { ...MEETING, title: 'Ended', status: 'processing' }, MuesliDev: MEETING } })
   assert.equal((await w.engine.open()).title, 'Bakery supplier')
+})
+
+test('a private call in one install is not replaced by a call still processing in another', async () => {
+  const w = world({ data: liveData(), installs: { Muesli: { ...MEETING, status: 'processing' }, MuesliDev: 'private' } })
+  await assert.rejects(w.engine.open(), /private/)
+  assert.equal(w.engine.isOpen, false)
+})
+
+test('an open that turns private at the last moment leaves nothing following the call', async () => {
+  const w = world({ data: liveData(line('hello', 12)) })
+  let reads = 0
+  w.onRead = () => { if (++reads === 2) w.data = { state: 'private', lines: [] } }
+  await assert.rejects(w.engine.open(), /private/)
+  w.onRead = null
+  w.data = liveData(line('hello', 12))
+  await w.engine.tick()
+  assert.equal(w.prompts.length, 0)
+})
+
+test('an edit meant for one meeting is refused once another is recording', async () => {
+  const w = world({ data: liveData() })
+  await assert.rejects(w.engine.open({ title: 'x' }, 6), /Meeting 6 is over/)
+  assert.equal(w.files.size, 0)
+})
+
+test('when another meeting took over the id, a session on the old one cannot show or change its board', async () => {
+  const files = new Map()
+  const old = world({ data: liveData(), files, id: 'old' })
+  await old.engine.open()
+  const next = { ...liveData(), meeting: { ...MEETING, title: 'Next', startTime: '2026-01-05T11:00:00Z' } }
+  await world({ data: next, files, id: 'new' }).engine.open()
+  assert.equal(await old.engine.board(), null)
+  await assert.rejects(old.engine.update({ title: 'Mine' }), /unreadable/)
 })
 
 test('reopening after the meeting was marked private hides the board that was open', async () => {

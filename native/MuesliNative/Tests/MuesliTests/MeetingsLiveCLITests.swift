@@ -31,7 +31,8 @@ struct MeetingsLiveCLITests {
 
         // The microphone track can be transcribed after the other side's later words.
         try store.appendLiveTranscriptCheckpoints(meetingID: id, entries: [line("late", 21, 29, speaker: "You")])
-        #expect(try LiveMeetingPayload.read(store, afterLine: last).lines.map(\.text) == ["late"])
+        let reader = DictationStore(databaseURL: store.resolvedDatabaseURL, readOnly: true)
+        #expect(try LiveMeetingPayload.read(reader, afterLine: last).lines.map(\.text) == ["late"])
     }
 
     @Test("a private meeting reports its state and nothing else")

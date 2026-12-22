@@ -29,17 +29,22 @@
 
 // The MCP Apps bridge: JSON-RPC to the host over postMessage (protocol 2026-01-26).
 const REFRESH_MS = 3000
+const ANSWER_MS = 20_000
 const pending = new Map()
 let nextId = 1
 const post = message => parent.postMessage({ jsonrpc: '2.0', ...message }, '*')
 const request = (method, params) => new Promise((resolve, reject) => {
   const id = nextId++
   pending.set(id, { resolve, reject })
+  setTimeout(() => {
+    if (pending.delete(id)) reject(new Error('no answer'))
+  }, ANSWER_MS)
   post({ id, method, params })
 })
 const callTool = async (name, args = {}) => {
   try {
-    draw((await request('tools/call', { name, arguments: args })).structuredContent)
+    const { structuredContent } = await request('tools/call', { name, arguments: args })
+    draw(structuredContent ?? { board: null, status: 'No board came back. Reopen the panel.' })
   } catch (error) {
     draw({ board: null, status: `Not connected (${error.message}). Reopen the panel.` })
   }

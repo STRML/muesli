@@ -2,7 +2,7 @@ import { completeSimple } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 import { type Board, EDIT_SCHEMA, numbered } from "../core/board.mjs";
-import { createEngine, type Engine } from "../core/engine.mjs";
+import { type Complete, createEngine, type Engine } from "../core/engine.mjs";
 import { nodeIO } from "../host/node.mjs";
 import { boardLines } from "../core/text.mjs";
 
@@ -16,11 +16,11 @@ export default function callBoard(pi: ExtensionAPI) {
 	let isHidden = false;
 	let shown: string[] = [];
 
-	const complete = (ctx: ExtensionContext) => async ({ system, prompt }: { system: string; prompt: string }) => {
+	const complete = (ctx: ExtensionContext) => async ({ system, prompt, canSend }: Parameters<Complete>[0]) => {
 		let failure = new Error("no model is signed in");
 		for (const model of [ctx.models.resolve("@smol"), ctx.models.current()]) {
 			if (!model) continue;
-			if (!(await engine?.board())) throw new Error(engine?.status);
+			if (!(await canSend())) throw new Error("the meeting is private");
 			const reply = await completeSimple(
 				model,
 				{ systemPrompt: [system], messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },

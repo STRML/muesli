@@ -13,10 +13,11 @@ import { cliModel, MODEL_CLI_NAMES, nodeIO } from '../host/node.mjs'
 const HELP = `usage: call-board.mjs [watch|show|update] [options]
 
   watch    draw the board and keep it current (default). Type a question's number to mark it asked, q to quit.
-  show     print the board once
-  update   apply an edit read from stdin as JSON: {"title","context","changes":[{"op","id","topic","text","priority"}]}
+  show     print the board once, with its meeting id
+  update   apply an edit to the board of --meeting ID, read from stdin as JSON: {"title","context","changes":[{"op","id","topic","text","priority"}]}
 
   --model-cli NAME   ${MODEL_CLI_NAMES.join(', ')} (default: the first one installed)
+  --meeting ID       the meeting to update, as printed by show
   --context TEXT     what this call is about
   --every SECONDS    how often to read new transcript (default 20)
 
@@ -26,6 +27,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     'model-cli': { type: 'string' },
+    meeting: { type: 'string' },
     context: { type: 'string' },
     every: { type: 'string', default: '20' },
     help: { type: 'boolean', short: 'h' },
@@ -47,7 +49,7 @@ const pickModelCli = () => {
   return name
 }
 const engineWith = complete => createEngine({ id: `terminal-${process.pid}`, io: nodeIO(), complete })
-const print = board => console.log(boardLines(board, '', { width: process.stdout.columns ?? 80, ids: true }).join('\n'))
+const print = board => console.log(`Meeting ${board.meeting.id}\n` + boardLines(board, '', { width: process.stdout.columns ?? 80, ids: true }).join('\n'))
 
 async function readStdin() {
   let text = ''
@@ -89,8 +91,9 @@ const COMMANDS = {
   watch,
   show: async () => print(await engineWith().open()),
   update: async () => {
-    const edit = await readStdin()
-    print(await engineWith().open(edit))
+    // The next call can start while an agent is still working on an edit for this one.
+    if (!(Number(values.meeting) > 0)) throw new CallBoardError('update needs --meeting ID. Run show to see it.')
+    print(await engineWith().open(await readStdin(), Number(values.meeting)))
   },
 }
 

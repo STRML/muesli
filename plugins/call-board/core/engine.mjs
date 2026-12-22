@@ -2,7 +2,7 @@
 // Everything outside this file comes in through `io` and `complete`, so it runs in any harness.
 //
 // io: { home, env: { cli, dir }, run(argv) -> { exitCode, stdout }, read(path) -> text, write(path, text) }
-// complete({ system, prompt, schema }) -> the model's reply as text
+// complete({ system, prompt, schema, canSend }) -> the model's reply as text. A second attempt asks canSend() first.
 
 import { applyEdit, applyReply, emptyBoard, isEmptyEdit, parseReply, promptFor, REPLY_SCHEMA, SYSTEM, toggleAsked } from './board.mjs'
 
@@ -26,7 +26,7 @@ const STATE_ERRORS = {
 }
 
 /** A meeting's start time shifts by seconds when it is saved. More than this and the id belongs to another meeting. */
-const SAME_START_MS = 600_000
+const SAME_START_MS = 60_000
 const isSameMeeting = (a, b) => !(Math.abs(Date.parse(a.startTime) - Date.parse(b.startTime)) > SAME_START_MS)
 
 /** New lines come first within the size limit; what is left over goes to the lines just before them. */
@@ -82,17 +82,25 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     }
     if (found.length === 0) throw new CallBoardError(NO_CLI)
     const isLive = f => f.data.state === 'live'
-    const hit = found.find(f => isLive(f) && f.data.meeting.status === 'recording') ?? found.find(isLive)
-    if (hit) return hit
-    throw new CallBoardError(STATE_ERRORS[found.some(f => f.data.state === 'private') ? 'private' : 'none'])
+    const recording = found.find(f => isLive(f) && f.data.meeting.status === 'recording')
+    if (recording) return recording
+    if (found.some(f => f.data.state === 'private')) throw new CallBoardError(STATE_ERRORS.private)
+    const ending = found.find(isLive)
+    if (ending) return ending
+    throw new CallBoardError(STATE_ERRORS.none)
   }
 
-  const load = async s => {
+  const read = async s => {
     try {
       return JSON.parse(await io.read(s.path))
     } catch {
       return null
     }
+  }
+  const isOwn = (s, board) => board !== null && isSameMeeting(board.meeting, s.meeting)
+  const load = async s => {
+    const board = await read(s)
+    return isOwn(s, board) ? board : null
   }
   const isOnDisk = async s => {
     const slash = s.path.lastIndexOf('/')
@@ -130,8 +138,9 @@ export function createEngine({ io, complete, id, now = Date.now }) {
   // cannot undo a question the person marked while it ran.
   const mutate = (s, change, start = null) => {
     const next = writes.then(() => withLock(s, async isMine => {
-      const before = await load(s)
-      if (!before && (!start || (await isOnDisk(s)))) throw new CallBoardError(`The board file is missing or unreadable: ${s.path}`)
+      const found = await read(s)
+      const before = isOwn(s, found) ? found : null
+      if (!before && (!start || (!found && (await isOnDisk(s))))) throw new CallBoardError(`The board file is missing or unreadable: ${s.path}`)
       const after = change(before ?? start)
       const draft = `${s.path}.${id}.tmp`
       await io.write(draft, JSON.stringify(after, null, 1))
@@ -187,7 +196,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     const lastLine = lines.at(-1)?.id ?? 0
     if (lastLine <= claimed.lastLine) return 'live'
     const spoken = lines.toSorted((a, b) => a.startSeconds - b.startSeconds)
-    const reply = parseReply(await complete({ system: SYSTEM, prompt: promptFor(claimed, spoken), schema: REPLY_SCHEMA }))
+    const reply = parseReply(await complete({ system: SYSTEM, prompt: promptFor(claimed, spoken), schema: REPLY_SCHEMA, canSend: () => isVisible(s) }))
     if (!(await isVisible(s))) return status
     const saved = await mutate(s, b => (b.updater?.id !== id ? b : {
       ...applyReply(b, reply, claimed),
@@ -202,23 +211,20 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     get isOpen() { return session !== null },
     get status() { return status },
 
-    /** Opens the board of the meeting recording now, or resumes it. Throws CallBoardError with a reason to show. */
-    async open(edit) {
+    /** Opens the board of the meeting recording now, or resumes it. With `meetingId`, only that meeting's.
+     * Throws CallBoardError with a reason to show. */
+    async open(edit, meetingId) {
       const { binary, data } = await findLive()
+      if (meetingId && data.meeting.id !== meetingId) throw new CallBoardError(`Meeting ${meetingId} is over. The one recording now is ${data.meeting.id}.`)
       const dir = io.env.dir || `${io.home}/.cache/muesli-call-board`
       const made = await io.run(['/bin/mkdir', '-p', '-m', '700', dir])
       if (made.exitCode !== 0) throw new CallBoardError(`Could not create ${dir}.`)
       const { meeting, database } = data
       const s = { cli: binary, meeting, path: `${dir}/${encodeURIComponent(database).slice(-180)}-${meeting.id}.json` }
-      const fresh = emptyBoard(meeting)
-      const change = b => {
-        const board = isSameMeeting(b.meeting, meeting) ? b : fresh
-        return isEmptyEdit(edit) ? board : applyEdit(board, edit)
-      }
-      const board = await mutate(s, change, fresh)
+      const board = await mutate(s, b => (isEmptyEdit(edit) ? b : applyEdit(b, edit)), emptyBoard(meeting))
+      await requireVisible(s)
       session = s
       status = 'live'
-      await requireVisible(s)
       return board
     },
 

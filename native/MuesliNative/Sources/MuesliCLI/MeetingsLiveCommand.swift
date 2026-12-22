@@ -64,9 +64,9 @@ struct MeetingsLiveCommand: ParsableCommand {
         }
         let context = CLIContext(options: global)
         try ensureDatabaseAvailable(context, command: "muesli-cli meetings live")
-        let (payload, warnings) = try withMigration(context) {
-            try LiveMeetingPayload.read(context.store, meeting: meeting, afterLine: afterLine)
-        }
-        emitSuccess(command: "muesli-cli meetings live", data: payload, dbPath: context.databaseURL, warnings: warnings)
+        // Polled while the app records, so it only reads: a migration rebuilds indexes the app is writing through.
+        let store = DictationStore(databaseURL: context.databaseURL, readOnly: true)
+        let payload = try LiveMeetingPayload.read(store, meeting: meeting, afterLine: afterLine)
+        emitSuccess(command: "muesli-cli meetings live", data: payload, dbPath: context.databaseURL)
     }
 }
