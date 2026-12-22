@@ -1,5 +1,6 @@
 export type Item = { id: string; topic: string; text: string; priority?: 'high' | 'low'; asked?: boolean }
 export type Board = {
+  key: string
   title: string
   context: string
   lastLine: number

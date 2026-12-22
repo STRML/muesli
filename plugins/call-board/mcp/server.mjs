@@ -21,8 +21,12 @@ const engine = createEngine({ id: `mcp-${process.pid}`, io: nodeIO(), complete: 
 
 let lastWatched = 0
 
-const snapshot = async () => (engine.isOpen ? { status: engine.status, board: await engine.board() } : { status: 'off', board: null })
-const asText = ({ board, status }) => (board ? boardLines(board, status, { ids: true }).join('\n') : 'The call board is not open.')
+const snapshot = async () => {
+  if (!engine.isOpen) return { status: 'off', board: null }
+  const board = await engine.board()
+  return { status: engine.status, board }
+}
+const asText = ({ board, status }) => (board ? boardLines(board, status, { ids: true }).join('\n') : `No board to show: ${status}.`)
 const shown = async () => {
   const state = await snapshot()
   return { content: [{ type: 'text', text: asText(state) }], structuredContent: state }
@@ -69,10 +73,10 @@ const TOOLS = [
   {
     name: 'toggle_call_question',
     description: 'Used by the board panel when the user marks a question asked.',
-    inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
+    inputSchema: { type: 'object', required: ['board', 'id'], properties: { board: { type: 'string' }, id: { type: 'string' } } },
     _meta: { ui: { visibility: ['app'] } },
-    run: async ({ id }) => {
-      await engine.toggle(id)
+    run: async ({ board, id }) => {
+      await engine.toggle(board, id)
       return shown()
     },
   },

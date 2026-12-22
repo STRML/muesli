@@ -82,8 +82,8 @@ export const register: Register = on => {
   on('command.run', { command: 'call-board:call-board' }, async ($, e) => {
     try {
       const context = e.args.trim()
-      await open($, context ? { context } : undefined)
-      return { text: 'Call board opened. Click a question once you have asked it. Tell Claude the agenda or your goals to add them.' }
+      const opened = await open($, context ? { context } : undefined)
+      return { text: `Call board ${opened.key} opened. Click a question once you have asked it. Tell Claude the agenda or your goals to add them.` }
     } catch (error) {
       return { text: await refuse($, error) }
     }
@@ -117,7 +117,7 @@ export const register: Register = on => {
     const toggle = async (id: string) => {
       if (!engine?.isOpen) return
       try {
-        await show($, await engine.toggle(id))
+        await show($, await engine.toggle(b.key, id))
       } catch (error) {
         await refuse($, error)
       }

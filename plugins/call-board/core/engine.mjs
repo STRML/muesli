@@ -164,11 +164,19 @@ export function createEngine({ io, complete, id, now = Date.now }) {
   const requireVisible = async s => {
     if (!(await isVisible(s))) throw new CallBoardError(`The board is hidden: ${status}.`)
   }
-  // Checked again after the change, because its result is shown.
-  const changeOpen = async change => {
+  // The next call can start while an agent or a click still means this one.
+  const requireBoard = (board, key) => {
+    if (key === board.key) return
+    throw new CallBoardError(`Nothing was changed. The open board is ${board.key}, "${board.title}". Send that id as "board" only if the change is for that call.`)
+  }
+  // Privacy is checked again after the change, because its result is shown.
+  const changeOpen = async (key, change) => {
     const s = requireStarted()
     await requireVisible(s)
-    const board = await mutate(s, change)
+    const board = await mutate(s, b => {
+      requireBoard(b, key)
+      return change(b)
+    })
     await requireVisible(s)
     return board
   }
@@ -211,17 +219,19 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     get isOpen() { return session !== null },
     get status() { return status },
 
-    /** Opens the board of the meeting recording now, or resumes it. With `meetingId`, only that meeting's.
+    /** Opens the board of the meeting recording now, or resumes it. With `edit.board`, only if it is that board.
      * Throws CallBoardError with a reason to show. */
-    async open(edit, meetingId) {
+    async open(edit) {
       const { binary, data } = await findLive()
-      if (meetingId && data.meeting.id !== meetingId) throw new CallBoardError(`Meeting ${meetingId} is over. The one recording now is ${data.meeting.id}.`)
       const dir = io.env.dir || `${io.home}/.cache/muesli-call-board`
       const made = await io.run(['/bin/mkdir', '-p', '-m', '700', dir])
       if (made.exitCode !== 0) throw new CallBoardError(`Could not create ${dir}.`)
       const { meeting, database } = data
       const s = { cli: binary, meeting, path: `${dir}/${encodeURIComponent(database).slice(-180)}-${meeting.id}.json` }
-      const board = await mutate(s, b => (isEmptyEdit(edit) ? b : applyEdit(b, edit)), emptyBoard(meeting))
+      const board = await mutate(s, b => {
+        if (edit?.board) requireBoard(b, edit.board)
+        return isEmptyEdit(edit) ? b : applyEdit(b, edit)
+      }, emptyBoard(meeting, `${meeting.id}-${now().toString(36)}`))
       await requireVisible(s)
       session = s
       status = 'live'
@@ -235,11 +245,11 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     },
 
     async update(edit) {
-      return changeOpen(b => applyEdit(b, edit))
+      return changeOpen(edit?.board, b => applyEdit(b, edit))
     },
 
-    async toggle(questionId) {
-      return changeOpen(b => toggleAsked(b, questionId))
+    async toggle(key, questionId) {
+      return changeOpen(key, b => toggleAsked(b, questionId))
     },
 
     /** One pass. Safe to call on a timer: passes never overlap, and a quiet call costs no model request. */

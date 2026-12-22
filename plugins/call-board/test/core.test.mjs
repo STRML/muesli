@@ -6,6 +6,7 @@ import { createEngine } from '../core/engine.mjs'
 import { boardLines } from '../core/text.mjs'
 
 const MEETING = { id: 7, title: 'Bakery supplier', startTime: '2026-01-05T10:00:00Z', status: 'recording' }
+const KEY = `7-${(1_000_000).toString(36)}`
 const line = (text, id, endSeconds = id) => ({ id, time: '10:00:05', speaker: 'Others', startSeconds: endSeconds - 4, endSeconds, text })
 const ask = (id, priority = 'low') => ({ op: 'ask', id, topic: id, text: 'How much?', priority })
 
@@ -102,7 +103,7 @@ test('a model error or bad JSON keeps the board and reads the same lines again',
 test('a question marked asked while the model is thinking stays asked', async () => {
   const w = world({ data: liveData(line('hello', 12)) })
   await w.engine.open({ changes: [ask('q1')] })
-  w.during = () => w.engine.toggle('q1')
+  w.during = () => w.engine.toggle(KEY, 'q1')
   await w.engine.tick()
   assert.equal((await w.engine.board()).questions[0].asked, true)
 })
@@ -129,9 +130,9 @@ test('a meeting marked private midway hides its board and refuses edits', async 
   await w.engine.open()
   await w.engine.tick()
   w.data = { state: 'private', lines: [] }
-  await assert.rejects(w.engine.update({ changes: [{ op: 'drop', id: 'flour' }] }), /private/)
+  await assert.rejects(w.engine.update({ board: KEY, changes: [{ op: 'drop', id: 'flour' }] }), /private/)
   assert.equal(await w.engine.board(), null)
-  await assert.rejects(w.engine.toggle('flour'), /private/)
+  await assert.rejects(w.engine.toggle(KEY, 'flour'), /private/)
 })
 
 test('a reply that arrives after another meeting is opened stays out of that board', async () => {
@@ -152,8 +153,8 @@ test('a reply does not undo what the person changed while it ran', async () => {
   await w.engine.open({ changes: [ask('dropped'), ask('lowered', 'high'), ask('asked')] })
   w.reply = { now: 'Prices', changes: [ask('dropped'), { op: 'priority', id: 'lowered', priority: 'high' }, { op: 'answer', id: 'asked', text: 'Nine percent' }] }
   w.during = async () => {
-    await w.engine.update({ changes: [{ op: 'drop', id: 'dropped' }, { op: 'priority', id: 'lowered', priority: 'low' }] })
-    await w.engine.toggle('asked')
+    await w.engine.update({ board: KEY, changes: [{ op: 'drop', id: 'dropped' }, { op: 'priority', id: 'lowered', priority: 'low' }] })
+    await w.engine.toggle(KEY, 'asked')
   }
   await w.engine.tick()
   const board = await w.engine.board()
@@ -177,7 +178,7 @@ test('a lock left by a crash is cleared, and a session that lost its lock does n
   const w = world({ data: liveData() })
   await w.engine.open()
   w.files.set(LOCK, 'crashed')
-  await w.engine.update({ title: 'Renewal' })
+  await w.engine.update({ board: KEY, title: 'Renewal' })
   assert.equal((await w.engine.board()).title, 'Renewal')
 
   const read = w.files.get.bind(w.files)
@@ -190,7 +191,7 @@ test('a lock left by a crash is cleared, and a session that lost its lock does n
     }
     return text
   }
-  await assert.rejects(w.engine.update({ title: 'Stale' }), /busy/)
+  await assert.rejects(w.engine.update({ board: KEY, title: 'Stale' }), /busy/)
   assert.equal((await w.engine.board()).title, 'Renewal')
   assert.equal(read(LOCK), 'someone else')
 })
@@ -213,8 +214,8 @@ test('ids are compared as they are stored, and a question marked asked is not dr
   await w.engine.open({ changes: [ask('price'), ask('crates')] })
   w.reply = { now: '', changes: [{ ...ask('price '), text: 'Old words' }, { op: 'drop', id: 'crates' }] }
   w.during = async () => {
-    await w.engine.update({ changes: [{ ...ask('price'), text: 'My words' }] })
-    await w.engine.toggle('crates')
+    await w.engine.update({ board: KEY, changes: [{ ...ask('price'), text: 'My words' }] })
+    await w.engine.toggle(KEY, 'crates')
   }
   await w.engine.tick()
   assert.deepEqual((await w.engine.board()).questions.map(q => [q.id, q.text]), [['price', 'My words'], ['crates', 'How much?']])
@@ -263,10 +264,23 @@ test('an open that turns private at the last moment leaves nothing following the
   assert.equal(w.prompts.length, 0)
 })
 
-test('an edit meant for one meeting is refused once another is recording', async () => {
+test('an edit or a click for one call is refused on the board of the next, and says which board is open', async () => {
   const w = world({ data: liveData() })
-  await assert.rejects(w.engine.open({ title: 'x' }, 6), /Meeting 6 is over/)
-  assert.equal(w.files.size, 0)
+  await w.engine.open({ changes: [ask('price')] })
+  for (const stale of [undefined, '6-abc']) {
+    await assert.rejects(w.engine.update({ board: stale, title: 'Old' }), new RegExp(KEY))
+    await assert.rejects(w.engine.toggle(stale, 'price'), /Nothing was changed/)
+  }
+  await assert.rejects(w.engine.open({ board: '6-abc', title: 'Old' }), /Nothing was changed/)
+  const board = await w.engine.board()
+  assert.deepEqual([board.title, board.questions[0].asked ?? false], ['Bakery supplier', false])
+})
+
+test('an unreadable model reply is not quoted in the status', async () => {
+  const w = world({ data: liveData(line('hello', 12)), reply: '{"now": secret words' })
+  await w.engine.open()
+  assert.doesNotMatch(await w.engine.tick(), /secret/)
+  assert.match(w.engine.status, /retrying/)
 })
 
 test('when another meeting took over the id, a session on the old one cannot show or change its board', async () => {
@@ -276,7 +290,7 @@ test('when another meeting took over the id, a session on the old one cannot sho
   const next = { ...liveData(), meeting: { ...MEETING, title: 'Next', startTime: '2026-01-05T11:00:00Z' } }
   await world({ data: next, files, id: 'new' }).engine.open()
   assert.equal(await old.engine.board(), null)
-  await assert.rejects(old.engine.update({ title: 'Mine' }), /unreadable/)
+  await assert.rejects(old.engine.update({ board: KEY, title: 'Mine' }), /unreadable/)
 })
 
 test('reopening after the meeting was marked private hides the board that was open', async () => {
@@ -307,7 +321,7 @@ test('while Muesli gives no answer the board is hidden and cannot be changed', a
   await w.engine.open()
   w.data = new Error('no answer')
   assert.equal(await w.engine.board(), null)
-  await assert.rejects(w.engine.update({ title: 'x' }), /hidden/)
+  await assert.rejects(w.engine.update({ board: KEY, title: 'x' }), /hidden/)
 })
 
 test('the board of an ended call stays readable, and the next call is never read into it', async () => {
@@ -403,20 +417,20 @@ test('joining late reads a long transcript in parts without skipping any', async
 })
 
 test('the model adds one question per reply and cannot exceed the high-priority limit', () => {
-  const board = emptyBoard(MEETING)
+  const board = emptyBoard(MEETING, KEY)
   assert.equal(applyReply(board, { now: '', changes: [ask('a'), ask('b'), ask('c')] }).questions.length, 1)
   const full = applyChanges(board, Array.from({ length: MAX_HIGH + 2 }, (_, i) => ask(`q${i}`, 'high')))
   assert.equal(full.questions.filter(q => q.priority === 'high').length, MAX_HIGH)
 })
 
 test('one reply cannot answer a question and then ask it again', () => {
-  const board = applyChanges(emptyBoard(MEETING), [ask('price')])
+  const board = applyChanges(emptyBoard(MEETING, KEY), [ask('price')])
   const next = applyReply(board, { now: '', changes: [{ op: 'answer', id: 'price', text: 'Nine percent' }, ask('price')] })
   assert.equal(next.questions.length, 0)
 })
 
 test('malformed changes are ignored', () => {
-  const board = emptyBoard(MEETING)
+  const board = emptyBoard(MEETING, KEY)
   for (const bad of [null, {}, { op: 'constructor', id: 'x' }, { op: 'ask', id: '' }, { op: 'ask', id: 'x' }, { op: 'answer', id: 5 }, { op: ['drop'], id: 'x' }]) {
     assert.deepEqual(applyChanges(board, [bad]), board)
   }
@@ -426,21 +440,21 @@ test('malformed changes are ignored', () => {
 })
 
 test('an edit that cannot be applied says so instead of vanishing', () => {
-  const board = emptyBoard(MEETING)
+  const board = emptyBoard(MEETING, KEY)
   assert.throws(() => applyEdit(board, {}), /Nothing to change/)
   assert.throws(() => applyEdit(board, { changes: [ask('a'), { op: 'ask', id: 'x' }] }), /"id":"x"/)
   assert.equal(applyEdit(board, { changes: [{ op: 'agenda', id: 'd', text: 'Dates' }] }).agenda[0].text, 'Dates')
 })
 
 test('an answered question leaves the ask list, and numbers follow what is shown', () => {
-  let board = applyChanges(emptyBoard(MEETING), [ask('low'), ask('high', 'high')])
+  let board = applyChanges(emptyBoard(MEETING, KEY), [ask('low'), ask('high', 'high')])
   assert.deepEqual(numbered(board).map(q => q.id), ['high', 'low'])
   board = applyChanges(board, [{ op: 'answer', id: 'high', topic: 'Flour', text: 'Nine percent' }])
   assert.deepEqual(sections(board).map(s => s.key), ['low', 'answered'])
 })
 
 test('text boards fit the width and strip terminal control codes from call text', () => {
-  const board = applyChanges(emptyBoard(MEETING), [{ ...ask('x'), text: '\x1b[2Jwiped ' + 'long '.repeat(40) }])
+  const board = applyChanges(emptyBoard(MEETING, KEY), [{ ...ask('x'), text: '\x1b[2Jwiped ' + 'long '.repeat(40) }])
   const lines = boardLines(board, 'live', { width: 40 })
   assert.ok(lines.every(l => l.length <= 40))
   assert.ok(!lines.join('').includes('\x1b'))

@@ -40,7 +40,8 @@ test('nothing is read or sent until the board is opened, then a pass fills it an
   expect(seen.models).toBe(0)
   expect(seen.opened).toBe(0)
 
-  await $.command.run({ command: 'call-board:call-board', args: 'Renewal' } as never)
+  const ran = await $.command.run({ command: 'call-board:call-board', args: 'Renewal' } as never)
+  const [, id] = JSON.stringify(ran).match(/Call board (\S+) opened/)!
   expect(seen.opened).toBe(1)
   await clock.advance(20_000)
   expect(seen.models).toBe(1)
@@ -49,6 +50,7 @@ test('nothing is read or sent until the board is opened, then a pass fills it an
 
   const added = await $.tool.call({
     tool: 'mcp__call-board__update_call_board',
+    board: id,
     changes: [{ op: 'agenda', id: 'dates', text: 'Delivery dates' }],
   } as never)
   expect(JSON.stringify(added)).toContain('Delivery dates')

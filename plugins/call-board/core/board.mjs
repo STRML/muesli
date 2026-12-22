@@ -5,8 +5,9 @@ export const MAX_HIGH = 6
 const MAX_TEXT = 300
 const MAX_CONTEXT = 4000
 
-export const emptyBoard = meeting => ({
+export const emptyBoard = (meeting, key) => ({
   version: 1,
+  key,
   meeting: { id: meeting.id, title: meeting.title, startTime: meeting.startTime },
   title: clip(meeting.title) || 'Live call',
   context: '',
@@ -118,9 +119,17 @@ export const toggleAsked = (board, id) => ({
   questions: board.questions.map(q => (q.id === id ? { ...q, asked: !q.asked } : q)),
 })
 
+// A JSON error quotes the text, and this text is about the call.
+const readObject = text => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
 export function parseReply(text) {
-  const reply = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
-  if (!Array.isArray(reply.changes)) throw new Error('the reply has no changes list')
+  const reply = readObject(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+  if (!Array.isArray(reply?.changes)) throw new Error('the model sent no list of changes')
   return reply
 }
 
@@ -147,6 +156,7 @@ export const EDIT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    board: { type: 'string', description: 'Id of the board this edit is for, from the last board result. Needed to change an open board, so that an edit cannot land on the next call.' },
     title: { type: 'string', description: 'Heading of the board.' },
     context: { type: 'string', description: 'Background for the live updater: who is on the call, what the user wants from it, how names are spelled.' },
     changes: {

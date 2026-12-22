@@ -41,12 +41,21 @@ const request = (method, params) => new Promise((resolve, reject) => {
   }, ANSWER_MS)
   post({ id, method, params })
 })
+// Answers can arrive out of order. One that was asked for before the one on screen is old, and is not drawn.
+let asked = 0
+let latest = 0
 const callTool = async (name, args = {}) => {
+  const turn = ++asked
+  const show = state => {
+    if (turn < latest) return
+    latest = turn
+    draw(state)
+  }
   try {
     const { structuredContent } = await request('tools/call', { name, arguments: args })
-    draw(structuredContent ?? { board: null, status: 'No board came back. Reopen the panel.' })
+    show(structuredContent ?? { board: null, status: 'No board came back. Reopen the panel.' })
   } catch (error) {
-    draw({ board: null, status: `Not connected (${error.message}). Reopen the panel.` })
+    show({ board: null, status: `Not connected (${error.message}). Reopen the panel.` })
   }
 }
 
@@ -62,9 +71,9 @@ function words(item, mark) {
   const text = el('span', {}, el('b', {}, item.topic), item.topic && item.text ? ': ' : '', item.text)
   return [el('span', { ariaHidden: 'true' }, mark), text]
 }
-function row(section, item) {
+function row(key, section, item) {
   if (!section.canToggle) return el('li', {}, ...words(item, section.mark))
-  const button = el('button', { type: 'button', onclick: () => callTool('toggle_call_question', { id: item.id }) }, ...words(item, section.mark))
+  const button = el('button', { type: 'button', onclick: () => callTool('toggle_call_question', { board: key, id: item.id }) }, ...words(item, section.mark))
   button.setAttribute('aria-pressed', String(section.key === 'asked'))
   return el('li', { className: section.key }, button)
 }
@@ -85,7 +94,7 @@ function draw(state) {
     ...(board.now ? [el('div', {}, `Now: ${board.now}`)] : []),
     ...shown.map(section => el('section', {},
       el('h2', { className: section.key }, `${section.title} (${section.items.length})`),
-      el('ul', {}, ...section.items.map(item => row(section, item))))),
+      el('ul', {}, ...section.items.map(item => row(board.key, section, item))))),
     ...(shown.length ? [] : [el('p', {}, 'Listening. Questions and answers show up here.')]),
   )
 }
@@ -101,7 +110,8 @@ addEventListener('message', event => {
   if (event.source !== parent || event.data?.jsonrpc !== '2.0') return
   const { id, method, params, result, error } = event.data
   if (method === 'ping') return post({ id, result: {} })
-  if (method === 'ui/notifications/tool-result') return draw(params?.structuredContent)
+  // The result itself can be older than a refusal, so it only says that there is something new to ask for.
+  if (method === 'ui/notifications/tool-result') return void callTool('watch_call_board')
   if (method === 'ui/notifications/host-context-changed') return applyHost(params)
   const waiting = !method && pending.get(id)
   if (!waiting) return

@@ -35,7 +35,7 @@ Read the one file for the harness you are running in. It says where the board sh
 
 ## 3. Edit it when asked
 
-"Make that high priority", "drop the lease one", "they answered that" are `update_call_board` changes. Every tool result shows each item's id in brackets. Reuse it to change that item. The ops are `ask`, `answer`, `drop`, `priority`, `topic`, `agenda` and `covered`.
+"Make that high priority", "drop the lease one", "they answered that" are `update_call_board` changes. Every tool result starts with the board's id: send it as `board`, so an edit for this call cannot land on the next one. Each item's id is in brackets. Reuse it to change that item. The ops are `ask`, `answer`, `drop`, `priority`, `topic`, `agenda` and `covered`.
 
 ## Rules
 

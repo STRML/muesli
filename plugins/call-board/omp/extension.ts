@@ -14,7 +14,7 @@ export default function callBoard(pi: ExtensionAPI) {
 	let engine: Engine | undefined;
 	let timer: unknown;
 	let isHidden = false;
-	let shown: string[] = [];
+	let shown: { board: string; ids: string[] } = { board: "", ids: [] };
 
 	const complete = (ctx: ExtensionContext) => async ({ system, prompt, canSend }: Parameters<Complete>[0]) => {
 		let failure = new Error("no model is signed in");
@@ -36,7 +36,7 @@ export default function callBoard(pi: ExtensionAPI) {
 		if (!engine?.isOpen) return null;
 		const board = await engine.board();
 		const status = engine.status;
-		shown = board ? numbered(board).map(question => question.id) : [];
+		shown = { board: board?.key ?? "", ids: board ? numbered(board).map(question => question.id) : [] };
 		if (isHidden) ctx.ui.setWidget(WIDGET, undefined);
 		else ctx.ui.setWidget(WIDGET, () => ({
 			render(width: number) {
@@ -88,9 +88,10 @@ export default function callBoard(pi: ExtensionAPI) {
 			pi.sendMessage({ customType: WIDGET, content: asText(await drawBoard(ctx)), display: true, attribution: "user" }, { triggerTurn: false });
 		},
 		asked: async (ctx, rest) => {
-			const id = shown[Number(rest) - 1];
+			const { board, ids } = shown;
+			const id = ids[Number(rest) - 1];
 			if (!id) throw new Error(`There is no question ${rest}.`);
-			await redrawOnRefusal(ctx, engine!.toggle(id));
+			await redrawOnRefusal(ctx, engine!.toggle(board, id));
 			await draw(ctx);
 		},
 	};

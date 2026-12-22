@@ -19,12 +19,13 @@ function wrap(text, width, indent) {
   return [...rows, row]
 }
 
-/** ids: show each item's id, for an agent that will edit the board. */
+/** ids: show the board's id and each item's, for an agent that will edit the board. */
 export function boardLines(board, status, { width = 80, color = false, ids = false } = {}) {
   const bold = text => (color ? `\x1b[1m${text}\x1b[22m` : text)
   const dim = text => (color ? `\x1b[2m${text}\x1b[22m` : text)
   const heading = [clean(board.title), board.updated && `updated ${board.updated}`, status].filter(Boolean).join(', ')
-  const lines = [...wrap(heading, width, '').map(dim)]
+  const lines = [...(ids ? [`Board ${board.key}`] : []), ...wrap(heading, width, '').map(dim)]
+  const top = lines.length
   if (board.now) lines.push(...wrap(`Now: ${clean(board.now)}`, width, '  '))
   let number = 0
   for (const section of sections(board)) {
@@ -36,6 +37,6 @@ export function boardLines(board, status, { width = 80, color = false, ids = fal
       lines.push(...(section.key === 'asked' ? rows.map(dim) : rows))
     }
   }
-  if (lines.length < 3) lines.push('', dim('Listening. Questions and answers show up here.'))
+  if (lines.length === top) lines.push('', dim('Listening. Questions and answers show up here.'))
   return lines
 }

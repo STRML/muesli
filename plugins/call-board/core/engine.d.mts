@@ -11,10 +11,10 @@ export type Complete = (request: { system: string; prompt: string; schema: Recor
 export type Engine = {
   readonly isOpen: boolean
   readonly status: string
-  open(edit?: object, meetingId?: number): Promise<Board>
+  open(edit?: object): Promise<Board>
   board(): Promise<Board | null>
   update(edit: object): Promise<Board>
-  toggle(id: string): Promise<Board>
+  toggle(board: string, id: string): Promise<Board>
   tick(): Promise<string>
 }
 export class CallBoardError extends Error {}

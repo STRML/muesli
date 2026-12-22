@@ -68,7 +68,7 @@ test('the panel opens with no arguments, fills in, and marks a question asked', 
   }
   assert.equal(state.board.questions[0]?.id, 'flour', state.status)
   assert.equal(state.board.now, 'Prices')
-  assert.equal((await call('toggle_call_question', { id: 'flour' })).structuredContent.board.questions[0].asked, true)
+  assert.equal((await call('toggle_call_question', { board: state.board.key, id: 'flour' })).structuredContent.board.questions[0].asked, true)
 
   const dir = env.MUESLI_CALL_BOARD_DIR
   assert.equal((await stat(dir)).mode & 0o777, 0o700)
@@ -93,10 +93,11 @@ test('the terminal board applies an edit and prints it, and refuses a private me
   })
   await setCall(LIVE)
   const edit = { title: 'Renewal', changes: [{ op: 'agenda', id: 'dates', topic: 'Delivery dates' }] }
-  assert.match((await run(['update'], JSON.stringify(edit))).text, /needs --meeting/)
-  assert.match((await run(['update', '--meeting', '6'], JSON.stringify(edit))).text, /Meeting 6 is over/)
-  assert.match((await run(['update', '--meeting', '7'], JSON.stringify(edit))).text, /STILL ON THE AGENDA \(1\)\n○ Delivery dates \[dates\]/)
-  assert.match((await run(['show'])).text, /^Meeting 7\nRenewal/)
+  const [, board] = (await run(['show'])).text.match(/^Board (\S+)\n/)
+  assert.match((await run(['update'], JSON.stringify(edit))).text, /Send "board"/)
+  assert.match((await run(['update'], JSON.stringify({ ...edit, board: '6-old' }))).text, /Nothing was changed/)
+  assert.match((await run(['update'], JSON.stringify({ ...edit, board }))).text, /STILL ON THE AGENDA \(1\)\n○ Delivery dates \[dates\]/)
+  assert.match((await run(['show'])).text, /^Board \S+\nRenewal/)
   await setCall({ state: 'private', lines: [] })
   const refused = await run(['show'])
   assert.equal(refused.code, 1)
