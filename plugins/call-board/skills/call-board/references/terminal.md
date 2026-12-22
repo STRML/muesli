@@ -16,4 +16,4 @@
 4. Edit it by sending JSON on stdin: `node <path> update`. It refuses if another call has started since. The shape is
    `{"board": "<id>", "title": "...", "context": "...", "changes": [{"op": "ask", "id": "price", "topic": "Price", "text": "Until when?", "priority": "high"}]}`.
 
-The user types a question's number and Enter to mark it asked, and `q` to quit. Do not run `watch` in your own shell tool: it never exits.
+The user types a question's number and Enter to mark it asked, and `q` and Enter to quit. If a tool opened the board first, updates can go on for about a minute after that. Do not run `watch` in your own shell tool: it never exits.

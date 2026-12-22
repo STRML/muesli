@@ -19,7 +19,7 @@ const APPS = ['Muesli', 'MuesliDev', 'MuesliDevA', 'MuesliDevB', 'MuesliDevC']
 
 export class CallBoardError extends Error {}
 
-const NO_CLI = 'Muesli is not installed, or this version has no "muesli-cli meetings live". Update Muesli.'
+const NO_CLI = 'MuesliDev did not answer. Call board works only with MuesliDev from https://github.com/STRML/muesli, not the official Muesli app. If you have it, open it once and try again.'
 const STATE_ERRORS = {
   none: 'No meeting is recording in Muesli right now.',
   private: 'The current meeting is private in Muesli, so the call board stays off.',

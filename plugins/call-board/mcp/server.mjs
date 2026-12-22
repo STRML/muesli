@@ -91,7 +91,7 @@ const METHODS = {
   initialize: ({ protocolVersion }) => ({
     protocolVersion: protocolVersion ?? '2025-06-18',
     capabilities: { tools: {}, resources: {} },
-    serverInfo: { name: 'call-board', title: 'Call board', version: '0.1.0' },
+    serverInfo: { name: 'call-board', title: 'Call board', version: '0.1.1' },
   }),
   ping: () => ({}),
   'tools/list': () => ({ tools: TOOLS.map(({ run: _, ...tool }) => tool) }),

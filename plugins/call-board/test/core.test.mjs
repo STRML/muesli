@@ -66,7 +66,7 @@ test('no meeting, a private meeting and a missing CLI each refuse with their rea
   for (const [data, reason] of [
     [{ state: 'none', lines: [] }, /No meeting is recording/],
     [{ state: 'private', lines: [] }, /private/],
-    [new Error('ENOENT'), /Update Muesli/],
+    [new Error('ENOENT'), /works only with MuesliDev from/],
   ]) {
     const w = world({ data })
     await assert.rejects(w.engine.open(), reason)
