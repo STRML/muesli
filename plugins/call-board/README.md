@@ -125,7 +125,7 @@ In any harness, tell your agent what to change:
   | Terminal | the CLI you pick with `--model-cli` |
 
   If you open the same meeting in two harnesses, either one can do the updates, so the call can go to both providers.
-- A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden.
+- A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden. If you remove the mark while the call is live, updates start again and can include what was said while it was private.
 - Antigravity keeps each update as a saved conversation, transcript included. To remove them, find their ids with `agy conversations list --sort age --limit 0`, then run `agy conversations clean <id>`. The other harnesses keep no record of updates.
 - The model that reads the transcript gets no tools that can change files, run commands, or send anything.
 - Boards are saved in `~/.cache/muesli-call-board`, which only your account can read. To clear them, delete that folder.
