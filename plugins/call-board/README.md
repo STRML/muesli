@@ -72,7 +72,7 @@ The board checks for new speech every 20 seconds. The update then takes as long 
 
 A pane opens beside the chat. Click a question once you have asked it, and click it again to undo.
 
-The side pane needs Claude Code's fullscreen view and a wide window. If the board shows as a short box above the prompt, run `/tui fullscreen`, then `/call-board` again. If you can't see it at all, widen the window.
+The side pane needs Claude Code's fullscreen view and a wide window. If the board shows as a short box above the prompt, run `/tui fullscreen`, then `/call-board` again. A narrow window can cause this too, or hide the board: widen it.
 
 To stop updates, close the pane. `/call-board` opens it again and catches up on what was said meanwhile.
 
@@ -163,7 +163,7 @@ In any harness, tell your agent what to change:
   Wherever `codex exec` is used, it ignores your Codex config, so a custom provider set there is not used.
 
   If you open the same meeting in two harnesses, either one can do the updates, so the call can go to both providers.
-- To stop: close the pane in Claude Code, end the session in omp (`/call-board hide` does not stop updates), close the panel in the Codex or Antigravity app, or type `q` in the terminal board. An update already on its way still finishes.
+- To stop: close the pane in Claude Code, end the session in omp (`/call-board hide` does not stop updates), close the panel in the Codex or Antigravity app, or type `q` and press Enter in the terminal board. In the two apps, and when Codex or Antigravity opened the terminal board for you, updates can go on for about a minute after that. An update already on its way still finishes.
 - A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden. If you remove the mark while the call is live, updates start again and can include what was said while it was private.
 - Antigravity keeps each update as a saved conversation, transcript included. To remove them, find their ids with `agy conversations list --sort age --limit 0`, then run `agy conversations clean <id>`. The other harnesses keep no record of updates.
 - The model that reads the transcript gets no tools that can change files, run commands, or send anything.
