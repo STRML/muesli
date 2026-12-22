@@ -120,9 +120,11 @@ In any harness, tell your agent what to change:
   |---|---|
   | Claude Code | Haiku, with your Claude Code sign-in |
   | omp | your `@smol` model, or the chat's model if that one isn't set up or doesn't finish its reply |
-  | Codex app | `codex exec`, without your Codex config. A custom provider set there is not used |
+  | Codex app | `codex exec` |
   | Antigravity app | `agy -p` |
   | Terminal | the CLI you pick with `--model-cli` |
+
+  Wherever `codex exec` is used, it ignores your Codex config, so a custom provider set there is not used.
 
   If you open the same meeting in two harnesses, either one can do the updates, so the call can go to both providers.
 - A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden. If you remove the mark while the call is live, updates start again and can include what was said while it was private.
@@ -144,7 +146,7 @@ bin/              terminal board
 skills/           router skill, one reference per harness
 ```
 
-When two sessions open the same meeting, they share one board and only one of them calls the model.
+When two sessions open the same meeting, they share one board and take turns calling the model.
 
 | Variable | Meaning |
 |---|---|
