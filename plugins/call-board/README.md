@@ -39,7 +39,7 @@ start recording in Muesli ─▶ open the board ─▶ talk ─▶ mark question
                              /call-board               the rest updates itself
 ```
 
-New speech reaches the board about every 20 seconds. Add background when you open it, and the questions get better: who is on the call, what you want from it, and how names are spelled.
+The board checks for new speech every 20 seconds, and each update takes a few seconds more. Add background when you open it, and the questions get better: who is on the call, what you want from it, and how names are spelled.
 
 ### Claude Code
 
@@ -56,7 +56,7 @@ The board sits above the editor. Questions are numbered.
 | Type | To |
 |---|---|
 | `/call-board supplier renewal` | open the board, with background |
-| `/call-board asked 2` | mark question 2 asked, or undo it |
+| `/call-board asked 2` | mark question 2 asked. It moves to **Asked** and gets a new number: use that number to undo it |
 | `/call-board all` | print the whole board in the chat |
 | `/call-board hide` | take it off screen while it keeps updating. `/call-board` brings it back |
 
@@ -68,7 +68,7 @@ Updates use the model set as `@smol`. If that model fails, the chat's own model 
 $call-board supplier renewal, I need the price locked
 ```
 
-- **App:** the board opens in the side panel. Click a question to mark it asked. Keep the panel open, because updates stop when it is off screen.
+- **App:** the board opens in the side panel. Click a question to mark it asked. Keep the panel open, because updates stop within about a minute of it going off screen.
 - **CLI:** there is no side panel, so Codex opens the [terminal board](#any-terminal) in a tmux or cmux split, or gives you the command to run in a second window.
 
 ### Antigravity
@@ -88,7 +88,7 @@ This works with any agent, or with none. It needs one of `claude`, `codex`, `agy
 node <checkout>/plugins/call-board/bin/call-board.mjs --model-cli claude --context 'supplier renewal'
 ```
 
-Type a question's number and press Enter to mark it asked. Type `q` and press Enter to quit. `--help` lists the other options.
+Type a question's number and press Enter to mark it asked. It moves to **Asked** with a new number, which undoes it. Type `q` and press Enter to quit. `--help` lists the other options.
 
 ### Change the board by asking
 
@@ -107,12 +107,12 @@ In any harness, tell your agent what to change:
 | `The current meeting is private in Muesli` | Nothing. Private meetings are always refused. |
 | `paused, meeting is private` | The meeting was marked private during the call. The board stays hidden while it is private. |
 | `retrying (...)` | The last update failed, and the reason is in the brackets. The board tries again by itself. |
-| `live, updated by another session` | Nothing. Another session has the same board open and is updating it. |
+| `live, updated by another session` | Nothing. Another session is updating this board. If that session has closed, this one takes over within about two minutes. |
 | `/call-board` is not found | Start a new session. Plugins load when a session starts. |
 
 ## Privacy
 
-- Muesli's transcript is read only after you open the board, and only for the meeting that is recording then.
+- Muesli's transcript is read only after you open the board, and only for the meeting that is recording then, or one that just ended and is still processing.
 - While the board is open, new transcript goes to the model provider your harness uses. When nobody speaks, nothing is sent.
 - A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden.
 - Antigravity keeps each update as a saved conversation, transcript included. To remove them, use `agy conversations clean`. The other harnesses keep no record of updates.
@@ -137,7 +137,7 @@ When two sessions open the same meeting, they share one board and only one of th
 
 | Variable | Meaning |
 |---|---|
-| `CALL_BOARD_MODEL` | Model for the Codex, Antigravity, and terminal boards. The default is the CLI's own, or Haiku for `claude`. |
+| `CALL_BOARD_MODEL` | Model for the Codex, Antigravity, and terminal boards. The default is the CLI's own, Haiku for `claude`, or `@smol` for `omp`. |
 | `MUESLI_CLI` | Path of the `muesli-cli` to use. |
 | `MUESLI_CALL_BOARD_DIR` | Folder that holds the boards. |
 
