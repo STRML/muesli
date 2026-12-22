@@ -1,0 +1,28 @@
+name: Call board
+
+# A path filter is safe here: this check is not required, and nothing outside these paths can change it.
+on:
+  pull_request:
+    paths: [plugins/call-board/**, .github/workflows/call-board.yml]
+  push:
+    branches: [main]
+    paths: [plugins/call-board/**, .github/workflows/call-board.yml]
+
+concurrency:
+  group: call-board-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm test
+        working-directory: plugins/call-board

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "call-board": {
+      "command": "node",
+      "args": [
+        "./mcp/server.mjs",
+        "--model-cli",
+        "codex"
+      ],
+      "cwd": "."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+const { readFileSync } = require('node:fs')
+const since = Number(process.argv[process.argv.indexOf('--since-seconds') + 1])
+const data = JSON.parse(readFileSync(process.env.FAKE_CALL, 'utf8'))
+console.log(JSON.stringify({ ok: true, data: { ...data, lines: data.lines.filter(l => l.endSeconds > since) } }))
