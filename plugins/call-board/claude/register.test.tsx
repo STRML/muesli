@@ -18,6 +18,7 @@ const host = (on: any, data: object) => {
   on('process.run', (_: unknown, e: any) => {
     const [bin, , from, to] = e.argv
     if (bin === '/bin/mv') files.set(to, files.get(from)!)
+    if (bin === '/bin/ln') files.set(from, files.get(e.argv[1])!)
     return { value: { exitCode: 0, stdout: bin === '/m' ? JSON.stringify({ ok: true, data }) : '', stderr: '' } }
   })
   on('model.complete', () => (seen.models++, { value: { isAnswered: true, text: JSON.stringify(REPLY) } }))

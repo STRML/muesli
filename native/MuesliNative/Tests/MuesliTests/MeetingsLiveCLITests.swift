@@ -29,6 +29,9 @@ struct MeetingsLiveCLITests {
         #expect(all.meeting?.title == "Bakery supplier")
         #expect(all.lines.map(\.text) == ["first", "second", "third"])
         #expect(try LiveMeetingPayload.read(store, sinceSeconds: 12).lines.map(\.text) == ["third"])
+        let caughtUp = try LiveMeetingPayload.read(store, sinceSeconds: 25)
+        #expect(caughtUp.lines.isEmpty)
+        #expect(caughtUp.throughSeconds == 25)
     }
 
     @Test("a private meeting reports its state and nothing else")
@@ -42,6 +45,7 @@ struct MeetingsLiveCLITests {
         let json = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
         #expect(!json.contains("ecret"))
         #expect(!json.contains("meeting"))
+        #expect(!json.contains("throughSeconds"))
     }
 
     @Test("a recording abandoned by a crash is not live")

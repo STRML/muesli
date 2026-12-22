@@ -60,8 +60,10 @@ async function watch() {
   if (!(period >= 5000)) throw new CallBoardError('--every must be 5 or more.')
   const engine = engineWith(cliModel(pickModelCli()))
   await engine.open(values.context ? { context: values.context } : undefined)
+  let shown = []
   const draw = async () => {
     const board = await engine.board()
+    shown = board ? numbered(board).map(question => question.id) : []
     const width = process.stdout.columns ?? 80
     const lines = board ? boardLines(board, engine.status, { width, color: true }) : [engine.status]
     process.stdout.write(`\x1b[H\x1b[2J${lines.join('\n')}\n\n`)
@@ -77,8 +79,8 @@ async function watch() {
   process.stdout.on('resize', draw)
   createInterface({ input: process.stdin }).on('line', async line => {
     if (line.trim() === 'q') process.exit(0)
-    const question = numbered(await engine.board())[Number(line) - 1]
-    if (question) await engine.toggle(question.id)
+    const id = shown[Number(line) - 1]
+    if (id) await engine.toggle(id).catch(() => {})
     await draw()
   })
 }

@@ -72,7 +72,7 @@ test('the panel opens with no arguments, fills in, and marks a question asked', 
 
   const dir = env.MUESLI_CALL_BOARD_DIR
   assert.equal((await stat(dir)).mode & 0o777, 0o700)
-  assert.deepEqual(await readdir(dir), ['7-20260105100000.json'])
+  assert.deepEqual(await readdir(dir), ['MuesliDev-7-20260105100000.json'])
 })
 
 test('a private meeting comes back as an error the panel can show', async t => {

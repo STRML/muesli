@@ -26,6 +26,7 @@ struct LiveMeetingPayload: Encodable {
 
     let state: State
     var meeting: Meeting?
+    var throughSeconds: Double?
     var lines: [Line] = []
 
     static func read(_ store: DictationStore, sinceSeconds: Double) throws -> LiveMeetingPayload {
@@ -39,6 +40,7 @@ struct LiveMeetingPayload: Encodable {
         return .init(
             state: .live,
             meeting: .init(id: live.meetingID, title: live.title, startTime: live.startTime, status: live.status.rawValue),
+            throughSeconds: live.throughSeconds,
             lines: live.entries.map {
                 .init(time: $0.timestampLabel, speaker: $0.speaker, startSeconds: $0.startSeconds, endSeconds: $0.endSeconds, text: $0.text)
             }

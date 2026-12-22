@@ -9,29 +9,34 @@ const MEETING = { id: 7, title: 'Bakery supplier', startTime: '2026-01-05T10:00:
 const line = (text, endSeconds) => ({ time: '10:00:05', speaker: 'Others', startSeconds: endSeconds - 4, endSeconds, text })
 const ask = (id, priority = 'low') => ({ op: 'ask', id, topic: id, text: 'How much?', priority })
 
-function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map(), locks = new Set(), id = 'a' } = {}) {
-  const w = { data, reply, files, locks, clock: 1_000_000, prompts: [], during: null }
+function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map(), id = 'a', installs } = {}) {
+  const w = { data, reply, files, clock: 1_000_000, prompts: [], during: null, db: '/home/x/Library/Application Support/MuesliDev/muesli.db' }
   w.engine = createEngine({
     id,
     now: () => w.clock,
     io: {
       home: '/home/x',
-      env: { cli: '/bin/muesli-cli', dir: '/boards' },
+      env: { cli: installs ? undefined : '/bin/muesli-cli', dir: '/boards' },
       async run(argv) {
         if (argv[0] === '/bin/mv') {
           files.set(argv[3], files.get(argv[2]))
           files.delete(argv[2])
         }
-        if (argv[0] === '/bin/mkdir' && argv[1] !== '-p') {
-          if (locks.has(argv[1])) return { exitCode: 1, stdout: '' }
-          locks.add(argv[1])
+        if (argv[0] === '/bin/ln') {
+          if (files.has(argv[2])) return { exitCode: 1, stdout: '' }
+          files.set(argv[2], files.get(argv[1]))
         }
-        if (argv[0] === '/bin/rmdir') locks.delete(argv[1])
-        if (argv[0] !== '/bin/muesli-cli') return { exitCode: 0, stdout: '' }
+        if (argv[0] === '/bin/rm') for (const path of argv.slice(2)) files.delete(path)
+        if (!argv[0].endsWith('/muesli-cli')) return { exitCode: 0, stdout: '' }
+        if (installs) {
+          const meeting = installs[argv[0].match(/(\w+)\.app/)[1]]
+          if (!meeting) throw new Error('ENOENT')
+          return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { ...w.data, meeting } }) }
+        }
         if (w.data instanceof Error) throw w.data
         const since = Number(argv[4])
         const shown = w.data.lines ? { ...w.data, lines: w.data.lines.filter(l => l.endSeconds > since) } : w.data
-        return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: shown }) }
+        return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: shown, meta: { dbPath: w.db } }) }
       },
       async read(path) {
         if (!files.has(path)) throw new Error('missing')
@@ -48,7 +53,7 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
   })
   return w
 }
-const liveData = (...lines) => ({ state: 'live', meeting: MEETING, lines })
+const liveData = (...lines) => ({ state: 'live', meeting: MEETING, lines, throughSeconds: Math.max(0, ...lines.map(l => l.endSeconds)) })
 
 test('no meeting, a private meeting and a missing CLI each refuse with their reason and write nothing', async () => {
   for (const [data, reason] of [
@@ -151,18 +156,98 @@ test('a reply does not undo what the person changed while it ran', async () => {
   assert.equal(board.answered[0].id, 'asked')
 })
 
-test('two sessions that start together make one model call, and a lock left by a crash is cleared', async () => {
+const LOCK = '/boards/MuesliDev-7-20260105100000.json.lock'
+
+test('two sessions that start together make one model call', async () => {
   const files = new Map()
-  const locks = new Set()
-  const data = liveData(line('Flour', 12))
-  const [a, b] = ['a', 'b'].map(id => world({ data, files, locks, id }))
-  await a.engine.open()
-  await b.engine.open()
+  const [a, b] = ['a', 'b'].map(id => world({ data: liveData(line('Flour', 12)), files, id }))
+  await Promise.all([a.engine.open({ title: 'Renewal' }), b.engine.open()])
   await Promise.all([a.engine.tick(), b.engine.tick()])
   assert.equal(a.prompts.length + b.prompts.length, 1)
-  locks.add('/boards/7-20260105100000.json.lock')
-  await a.engine.update({ title: 'Renewal' })
   assert.equal((await b.engine.board()).title, 'Renewal')
+  assert.deepEqual([...files.keys()], ['/boards/MuesliDev-7-20260105100000.json'])
+})
+
+test('a lock left by a crash is cleared, and a session that lost its lock does not save', async () => {
+  const w = world({ data: liveData() })
+  await w.engine.open()
+  w.files.set(LOCK, 'crashed')
+  await w.engine.update({ title: 'Renewal' })
+  assert.equal((await w.engine.board()).title, 'Renewal')
+
+  const read = w.files.get.bind(w.files)
+  let isStolen = false
+  w.files.get = path => {
+    const text = read(path)
+    if (path.endsWith('.json') && !isStolen) {
+      isStolen = true
+      w.files.set(LOCK, 'someone else')
+    }
+    return text
+  }
+  await assert.rejects(w.engine.update({ title: 'Stale' }), /busy/)
+  assert.equal((await w.engine.board()).title, 'Renewal')
+  assert.equal(read(LOCK), 'someone else')
+})
+
+test('a reply that outlives its lease is dropped once another session has taken over', async () => {
+  const files = new Map()
+  const [a, b] = ['a', 'b'].map(id => world({ data: liveData(line('Flour', 12)), files, id, reply: { now: `from ${id}`, changes: [] } }))
+  await a.engine.open()
+  await b.engine.open()
+  a.during = async () => {
+    b.clock = a.clock += 10 * 60_000
+    await b.engine.tick()
+  }
+  await a.engine.tick()
+  assert.equal((await a.engine.board()).now, 'from b')
+})
+
+test('ids are compared as they are stored, and a question marked asked is not dropped by an older reply', async () => {
+  const w = world({ data: liveData(line('Flour', 12)) })
+  await w.engine.open({ changes: [ask('price'), ask('crates')] })
+  w.reply = { now: '', changes: [{ ...ask('price '), text: 'Old words' }, { op: 'drop', id: 'crates' }] }
+  w.during = async () => {
+    await w.engine.update({ changes: [{ ...ask('price'), text: 'My words' }] })
+    await w.engine.toggle('crates')
+  }
+  await w.engine.tick()
+  assert.deepEqual((await w.engine.board()).questions.map(q => [q.id, q.text]), [['price', 'My words'], ['crates', 'How much?']])
+})
+
+test('a line that arrives late with an earlier end time is still read', async () => {
+  const w = world({ data: liveData(line('Flour', 60)) })
+  await w.engine.open()
+  await w.engine.tick()
+  w.data = liveData(line('My own words', 55), line('Flour', 60))
+  await w.engine.tick()
+  await w.engine.tick()
+  assert.equal(w.prompts.length, 2)
+  assert.match(w.prompts[1], /My own words/)
+})
+
+test('a resumed recording, whose clock starts again, is read from its beginning', async () => {
+  const w = world({ data: liveData(line('Flour', 600)) })
+  await w.engine.open()
+  await w.engine.tick()
+  w.data = liveData(line('Back again', 8))
+  await w.engine.tick()
+  assert.match(w.prompts[1], /Back again/)
+  assert.equal((await w.engine.board()).through, 8)
+})
+
+test('an install that is recording wins over one still processing its last meeting', async () => {
+  const w = world({ data: liveData(), installs: { Muesli: { ...MEETING, title: 'Ended', status: 'processing' }, MuesliDev: MEETING } })
+  assert.equal((await w.engine.open()).title, 'Bakery supplier')
+})
+
+test('two Muesli installs never share a board', async () => {
+  const files = new Map()
+  const [a, b] = ['a', 'b'].map(id => world({ data: liveData(), files, id }))
+  b.db = '/home/x/Library/Application Support/Muesli/muesli.db'
+  await a.engine.open()
+  await b.engine.open()
+  assert.equal(files.size, 2)
 })
 
 test('two sessions on one meeting: one updates, and the other takes over when it goes away', async () => {

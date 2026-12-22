@@ -11,6 +11,7 @@ export const emptyBoard = meeting => ({
   title: clip(meeting.title) || 'Live call',
   context: '',
   through: 0,
+  recent: [],
   updated: '',
   now: '',
   questions: [],
@@ -92,19 +93,23 @@ export function applyEdit(board, edit) {
 }
 
 const LISTS = ['questions', 'answered', 'topics', 'agenda']
-const traceOf = (board, id) =>
-  JSON.stringify(LISTS.map(list => board[list].filter(item => item.id === id).map(({ asked: _, ...item }) => item)))
+const traceOf = (board, { id, op }) =>
+  JSON.stringify(LISTS.map(list =>
+    board[list].filter(item => item.id === id).map(({ asked, ...item }) => (op === 'drop' ? { ...item, asked } : item))))
 
 /**
- * The live model's reply to the board as it was in `seen`. Items a person changed since then stay as they left them.
+ * The live model's reply to the board as it was in `seen`. Items a person changed since then stay as they left them;
+ * marking a question asked counts only against dropping it, so its answer still arrives.
  * It may add one new question at a time, so the board never floods.
  */
 export function applyReply(board, reply, seen = board) {
   const known = new Set(board.questions.map(q => q.id))
   let added = 0
   const changes = reply.changes
-    .filter(c => traceOf(seen, c?.id) === traceOf(board, c?.id))
-    .filter(c => c?.op !== 'ask' || known.has(c.id) || ++added === 1)
+    .map(readChange)
+    .filter(Boolean)
+    .filter(c => traceOf(seen, c) === traceOf(board, c))
+    .filter(c => c.op !== 'ask' || known.has(c.id) || ++added === 1)
   return { ...applyChanges(board, changes), now: clip(reply.now) || board.now }
 }
 

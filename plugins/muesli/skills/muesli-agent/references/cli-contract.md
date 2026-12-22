@@ -42,7 +42,7 @@ Data commands use a JSON envelope with `ok`, `command`, `data`, and `meta`. Fail
 
 Meeting list rows include `id`, `title`, `startTime`, `durationSeconds`, `wordCount`, `folderID`, and `notesState`. Use the filtered list example above with older installations. A full meeting includes `manualNotes`, `rawTranscript`, and `formattedNotes`. `notesState` is `missing`, `raw_transcript_fallback`, or `structured_notes`. Dictation details include `rawText`, `appContext`, `timestamp`, and `durationSeconds`.
 
-`meetings live` reads the meeting that is recording now. `data.state` is `live`, `none`, or `private`. Only `live` adds `meeting` and `lines`, oldest first; each line has `time`, `speaker` (`You` or `Others`), `startSeconds`, `endSeconds`, and `text`. To read only new lines, pass the last `endSeconds` you saw as `--since-seconds`.
+`meetings live` reads the meeting that is recording now. `data.state` is `live`, `none`, or `private`. Only `live` adds `meeting`, `throughSeconds` (where the transcript ends now; it goes back if the meeting is resumed), and `lines`, oldest first; each line has `time`, `speaker` (`You` or `Others`), `startSeconds`, `endSeconds`, and `text`. To read only new lines, pass the last `endSeconds` you saw as `--since-seconds`.
 
 `--summarize` uses the summary backend configured in muesli and may return a warning while preserving the transcript if summarization fails. Local agent analysis of a returned transcript does not require a separate muesli summary backend. `--save-meeting` stores an imported audio file as a meeting. `--output <path>` writes the selected output format to a file.
 

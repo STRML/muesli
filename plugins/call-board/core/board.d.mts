@@ -3,6 +3,7 @@ export type Board = {
   title: string
   context: string
   through: number
+  recent: string[]
   updated: string
   now: string
   questions: Item[]

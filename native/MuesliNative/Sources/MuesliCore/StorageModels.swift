@@ -161,6 +161,8 @@ public struct LiveMeetingTranscript: Sendable, Equatable {
     public let title: String
     public let startTime: String
     public let status: MeetingStatus
+    /// Where the transcript ends now, whatever part was asked for. It goes back when a meeting is resumed.
+    public let throughSeconds: Double
     public let entries: [LiveTranscriptCheckpointEntry]
 }
 

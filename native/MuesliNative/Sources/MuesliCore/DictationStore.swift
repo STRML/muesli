@@ -5473,7 +5473,7 @@ public final class DictationStore {
         let sql = """
         SELECT timestamp_label, speaker, start_seconds, end_seconds, text
         FROM meeting_transcript_checkpoints
-        WHERE meeting_id = ?1 AND end_seconds > ?2 AND trim(text) <> ''
+        WHERE meeting_id = ?1 AND trim(text) <> ''
         ORDER BY start_seconds ASC, id ASC
         """
         var statement: OpaquePointer?
@@ -5482,7 +5482,6 @@ public final class DictationStore {
         }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_int64(statement, 1, id)
-        sqlite3_bind_double(statement, 2, sinceSeconds)
         var entries: [LiveTranscriptCheckpointEntry] = []
         while true {
             let step = sqlite3_step(statement)
@@ -5498,7 +5497,8 @@ public final class DictationStore {
         }
         return LiveMeetingTranscript(
             meetingID: id, title: meeting.title, startTime: meeting.startTime,
-            status: meeting.status, entries: entries
+            status: meeting.status, throughSeconds: entries.map(\.endSeconds).max() ?? 0,
+            entries: entries.filter { $0.endSeconds > sinceSeconds }
         )
     }
 
