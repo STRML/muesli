@@ -168,7 +168,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
   // The next call can start while an agent or a click still means this one.
   const requireBoard = (board, key) => {
     if (key && key === board.key) return
-    throw new CallBoardError(`Nothing was changed. The open board is ${board.key}, "${board.title}". Send that id as "board" only if the change is for that call.`)
+    throw new CallBoardError(`Nothing was changed. The open board is ${board.key}. Send that id as "board" only if the change is for that call.`)
   }
   // Privacy is checked again after the change, because its result is shown.
   const changeOpen = async (key, change) => {
@@ -233,7 +233,8 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       const board = await mutate(s, b => {
         if (edit?.board && edit.board !== b.key) throw new CallBoardError('Nothing was changed. That board is not for the call recording now.')
         if (b !== fresh && edit?.changes?.length) requireBoard(b, edit.board)
-        const current = { ...b, meeting: fresh.meeting }
+        const title = b.title === b.meeting.title ? fresh.title : b.title
+        const current = { ...b, title, meeting: fresh.meeting }
         return isEmptyEdit(edit) ? current : applyEdit(current, edit)
       }, fresh)
       await requireVisible(s)

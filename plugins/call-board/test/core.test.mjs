@@ -468,6 +468,11 @@ test('a recording renamed in Muesli shows its new name when the board is reopene
   w.data = { ...liveData(), meeting: { ...MEETING, title: 'Mill call' } }
   const board = await w.engine.open()
   assert.deepEqual([board.title, board.meeting.title], ['Renewal', 'Mill call'])
+
+  const plain = world({ data: liveData() })
+  await plain.engine.open()
+  plain.data = w.data
+  assert.equal((await plain.engine.open()).title, 'Mill call')
 })
 
 test('text boards fit the width and strip terminal control codes from call text', () => {
