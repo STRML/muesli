@@ -233,7 +233,8 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       const board = await mutate(s, b => {
         if (edit?.board && edit.board !== b.key) throw new CallBoardError('Nothing was changed. That board is not for the call recording now.')
         if (b !== fresh && edit?.changes?.length) requireBoard(b, edit.board)
-        return isEmptyEdit(edit) ? b : applyEdit(b, edit)
+        const current = { ...b, meeting: fresh.meeting }
+        return isEmptyEdit(edit) ? current : applyEdit(current, edit)
       }, fresh)
       await requireVisible(s)
       session = s

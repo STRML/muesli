@@ -5469,9 +5469,9 @@ public final class DictationStore {
 
     /// Transcript lines of a live meeting written after line `afterLine`, in the order they were written.
     public func liveMeetingTranscript(id: Int64, afterLine: Int64 = 0) throws -> LiveMeetingTranscript? {
-        guard let meeting = try meeting(id: id) else { return nil }
         let db = try openDatabase()
         defer { sqlite3_close(db) }
+        guard let heading = try liveMeetingHeading(id: id, db: db) else { return nil }
         let sql = """
         SELECT id, timestamp_label, speaker, start_seconds, end_seconds, text
         FROM meeting_transcript_checkpoints
@@ -5499,9 +5499,29 @@ public final class DictationStore {
             )))
         }
         return LiveMeetingTranscript(
-            meetingID: id, title: meeting.title, startTime: meeting.startTime,
-            status: meeting.status, lines: lines
+            meetingID: id, title: heading.title, startTime: heading.startTime,
+            status: heading.status, lines: lines
         )
+    }
+
+    /// Leaves out the saved transcript and notes, which a resumed meeting has from before.
+    private func liveMeetingHeading(
+        id: Int64, db: OpaquePointer?
+    ) throws -> (title: String, startTime: String, status: MeetingStatus)? {
+        let sql = "SELECT title, start_time, meeting_status FROM meetings WHERE id = ? AND deleted_at IS NULL"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW:
+            let status = MeetingStatus(rawValue: stringColumn(statement, index: 2)) ?? .completed
+            return (stringColumn(statement, index: 0), stringColumn(statement, index: 1), status)
+        case SQLITE_DONE: return nil
+        default: throw lastError(db)
+        }
     }
 
     private func liveTranscriptCheckpointText(meetingID: Int64, db: OpaquePointer?) throws -> String? {

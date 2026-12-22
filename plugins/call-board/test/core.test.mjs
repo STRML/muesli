@@ -462,6 +462,14 @@ test('a renamed board still names the recording it follows', () => {
   assert.equal(boardLines(board, 'live')[0], 'Renewal, Bakery supplier, live')
 })
 
+test('a recording renamed in Muesli shows its new name when the board is reopened', async () => {
+  const w = world({ data: liveData() })
+  await w.engine.open({ title: 'Renewal' })
+  w.data = { ...liveData(), meeting: { ...MEETING, title: 'Mill call' } }
+  const board = await w.engine.open()
+  assert.deepEqual([board.title, board.meeting.title], ['Renewal', 'Mill call'])
+})
+
 test('text boards fit the width and strip terminal control codes from call text', () => {
   const board = applyChanges(emptyBoard(MEETING, KEY), [{ ...ask('x'), text: '\x1b[2Jwiped ' + 'long '.repeat(40) }])
   const lines = boardLines(board, 'live', { width: 40 })
