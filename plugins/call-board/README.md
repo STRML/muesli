@@ -26,7 +26,7 @@ You need a Muesli build that includes `muesli-cli meetings live`. MuesliDev from
 | omp | Above the editor | `omp plugin marketplace add STRML/muesli`<br>`omp plugin install call-board@muesli` |
 | Codex | Side panel in the app, split pane with the CLI | `codex plugin marketplace add STRML/muesli --sparse .agents/plugins --sparse plugins/call-board`<br>`codex plugin add call-board@muesli` |
 | Antigravity | Side pane in the app, split pane with the CLI | `agy plugin install <checkout>/plugins/call-board` |
-| Anything else | The terminal you run it in | `node <checkout>/plugins/call-board/bin/call-board.mjs` |
+| Anything else | The terminal you run it in | Nothing to install. See [Any terminal](#any-terminal) |
 
 Start a new session after you install it.
 
@@ -60,7 +60,7 @@ The board sits above the editor. Questions are numbered.
 | `/call-board all` | print the whole board in the chat |
 | `/call-board hide` | take it off screen while it keeps updating. `/call-board` brings it back |
 
-Updates use the model set as `@smol`. If that model can't be reached or returns an error, the chat's own model is used.
+Updates use the model set as `@smol`. If that model returns an error, the chat's own model is used.
 
 ### Codex
 
@@ -82,7 +82,7 @@ $call-board supplier renewal, I need the price locked
 
 ### Any terminal
 
-This works with any agent, or with none. It needs one of `claude`, `codex`, `agy` or `omp` installed and signed in to do the updates.
+This works with any agent, or with none. It needs one of `claude`, `codex`, `agy` or `omp` installed and signed in to do the updates. `--model-cli` picks which one, and so which provider gets the transcript. Without it, the board uses the first one it finds, in the order `codex`, `agy`, `claude`, `omp`.
 
 ```sh
 node <checkout>/plugins/call-board/bin/call-board.mjs --model-cli claude --context 'supplier renewal'
@@ -113,9 +113,10 @@ In any harness, tell your agent what to change:
 ## Privacy
 
 - Muesli's transcript is read only after you open the board, and only for the meeting that is recording then, or one that just ended and is still processing.
-- While the board is open, new transcript goes to the model provider your harness uses. When there is nothing new, nothing is sent. A failed update is sent again.
+- What is sent: the first update sends the call so far, including what was said before you opened the board. Each later update sends the new lines, up to 12 earlier ones, your background, and the board. A failed update is sent again. When there is nothing new, nothing is sent.
+- Where it goes: the model provider your harness uses. For the terminal board, that is the CLI you pick with `--model-cli`.
 - A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden.
-- Antigravity keeps each update as a saved conversation, transcript included. To remove them, find their ids with `agy conversations list --sort age`, then run `agy conversations clean <id>`. The other harnesses keep no record of updates.
+- Antigravity keeps each update as a saved conversation, transcript included. To remove them, find their ids with `agy conversations list --sort age --limit 0`, then run `agy conversations clean <id>`. The other harnesses keep no record of updates.
 - The model that reads the transcript gets no tools that can change files, run commands, or send anything.
 - Boards are saved in `~/.cache/muesli-call-board`, which only your account can read. To clear them, delete that folder.
 
