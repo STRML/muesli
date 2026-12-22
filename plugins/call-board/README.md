@@ -39,7 +39,7 @@ start recording in Muesli ─▶ open the board ─▶ talk ─▶ mark question
                              /call-board               the rest updates itself
 ```
 
-The board checks for new speech every 20 seconds, and each update takes a few seconds more. Add background when you open it, and the questions get better: who is on the call, what you want from it, and how names are spelled.
+The board checks for new speech every 20 seconds. The update then takes as long as your model does, often a few seconds and about 30 in Antigravity. Add background when you open it, and the questions get better: who is on the call, what you want from it, and how names are spelled.
 
 ### Claude Code
 
@@ -56,11 +56,11 @@ The board sits above the editor. Questions are numbered.
 | Type | To |
 |---|---|
 | `/call-board supplier renewal` | open the board, with background |
-| `/call-board asked 2` | mark question 2 asked. It moves to **Asked** and gets a new number: use that number to undo it |
+| `/call-board asked 2` | mark question 2 asked. It moves to **Asked**, and the numbers can change: to undo it, use the number it has now |
 | `/call-board all` | print the whole board in the chat |
 | `/call-board hide` | take it off screen while it keeps updating. `/call-board` brings it back |
 
-Updates use the model set as `@smol`. If that model fails, the chat's own model is used.
+Updates use the model set as `@smol`. If that model can't be reached or returns an error, the chat's own model is used.
 
 ### Codex
 
@@ -68,7 +68,7 @@ Updates use the model set as `@smol`. If that model fails, the chat's own model 
 $call-board supplier renewal, I need the price locked
 ```
 
-- **App:** the board opens in the side panel. Click a question to mark it asked. Keep the panel open, because updates stop within about a minute of it going off screen.
+- **App:** the board opens in the side panel. Click a question to mark it asked. Keep the panel open: about a minute after you close it, updates stop.
 - **CLI:** there is no side panel, so Codex opens the [terminal board](#any-terminal) in a tmux or cmux split, or gives you the command to run in a second window.
 
 ### Antigravity
@@ -88,7 +88,7 @@ This works with any agent, or with none. It needs one of `claude`, `codex`, `agy
 node <checkout>/plugins/call-board/bin/call-board.mjs --model-cli claude --context 'supplier renewal'
 ```
 
-Type a question's number and press Enter to mark it asked. It moves to **Asked** with a new number, which undoes it. Type `q` and press Enter to quit. `--help` lists the other options.
+Type a question's number and press Enter to mark it asked. It moves to **Asked**, and the numbers can change: to undo it, enter the number it has now. Type `q` and press Enter to quit. `--help` lists the other options.
 
 ### Change the board by asking
 
@@ -113,9 +113,9 @@ In any harness, tell your agent what to change:
 ## Privacy
 
 - Muesli's transcript is read only after you open the board, and only for the meeting that is recording then, or one that just ended and is still processing.
-- While the board is open, new transcript goes to the model provider your harness uses. When nobody speaks, nothing is sent.
+- While the board is open, new transcript goes to the model provider your harness uses. When there is nothing new, nothing is sent. A failed update is sent again.
 - A meeting or folder marked private in Muesli is refused. If you mark the meeting private during the call, updates stop and its board is hidden.
-- Antigravity keeps each update as a saved conversation, transcript included. To remove them, use `agy conversations clean`. The other harnesses keep no record of updates.
+- Antigravity keeps each update as a saved conversation, transcript included. To remove them, find their ids with `agy conversations list --sort age`, then run `agy conversations clean <id>`. The other harnesses keep no record of updates.
 - The model that reads the transcript gets no tools that can change files, run commands, or send anything.
 - Boards are saved in `~/.cache/muesli-call-board`, which only your account can read. To clear them, delete that folder.
 
