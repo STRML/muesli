@@ -96,6 +96,25 @@ struct MeetingsLiveCLITests {
         #expect(try LiveMeetingPayload.read(store, afterLine: 0).meeting?.id == id)
     }
 
+    @Test("a bundled CLI reads its own app's data, also through a symlink")
+    func readsItsOwnApp() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("muesli-lane-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let binaries = root.appendingPathComponent("MuesliDev.app/Contents/MacOS")
+        try FileManager.default.createDirectory(at: binaries, withIntermediateDirectories: true)
+        let cli = binaries.appendingPathComponent("muesli-cli")
+        try Data().write(to: cli)
+        let info = ["CFBundleIdentifier": "test.lane", "MuesliSupportDirectoryName": "MuesliDev"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: root.appendingPathComponent("MuesliDev.app/Contents/Info.plist"))
+        let link = root.appendingPathComponent("muesli-cli")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: cli)
+
+        #expect(AppLane.defaultSupportDirectoryURL(executable: cli).lastPathComponent == "MuesliDev")
+        #expect(AppLane.defaultSupportDirectoryURL(executable: link).lastPathComponent == "MuesliDev")
+        #expect(AppLane.defaultSupportDirectoryURL(executable: root.appendingPathComponent("bin/muesli-cli")).lastPathComponent == "Muesli")
+    }
+
     @Test("the command is discoverable and rejects a negative cursor")
     func surface() throws {
         #expect(MuesliCLI.specPayload().commands.contains { $0.name == "meetings live" })

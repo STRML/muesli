@@ -293,6 +293,14 @@ test('a resumed meeting keeps its board though its start moved by seconds; a reu
   assert.equal((await world({ data: at('2026-02-01T09:00:00Z'), files }).engine.open()).title, 'Bakery supplier')
 })
 
+test('an open board does not follow another meeting that reuses its id', async () => {
+  const w = world({ data: liveData() })
+  await w.engine.open()
+  w.data = { ...liveData(line('Someone else', 9)), meeting: { ...MEETING, startTime: '2026-04-01T09:00:00Z' } }
+  assert.equal(await w.engine.tick(), 'call ended')
+  assert.equal(w.prompts.length, 0)
+})
+
 test('long lines before the new ones never crowd the new ones out', async () => {
   const lines = Array.from({ length: 14 }, (_, i) => line(`${i} ${'x'.repeat(5000)}`, i + 1))
   const w = world({ data: liveData(...lines) })

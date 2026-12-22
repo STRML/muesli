@@ -42,7 +42,7 @@ export function takeLines(lines, lastLine) {
 }
 
 export function createEngine({ io, complete, id, now = Date.now }) {
-  // The board on screen: { cli, meetingId, path }. A pass keeps the one it started with.
+  // The board on screen: { cli, meeting, path }. A pass keeps the one it started with.
   let session = null
   let status = 'off'
   let writes = Promise.resolve()
@@ -58,7 +58,11 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       return null
     }
   }
-  const readLines = (s, afterLine) => live(s.cli, '--meeting', s.meetingId, '--after-line', Math.max(0, afterLine))
+  // A restored database can give a meeting's id to another one, so its start time has to match too.
+  const readLines = async (s, afterLine) => {
+    const data = await live(s.cli, '--meeting', s.meeting.id, '--after-line', Math.max(0, afterLine))
+    return data?.meeting && !isSameMeeting(data.meeting, s.meeting) ? { state: 'none' } : data
+  }
 
   // Asked before a board is shown or changed. Without a clear answer from Muesli the board stays hidden.
   const isVisible = async s => {
@@ -148,10 +152,16 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     return session
   }
 
-  const requireVisible = async () => {
+  const requireVisible = async s => {
+    if (!(await isVisible(s))) throw new CallBoardError(`The board is hidden: ${status}.`)
+  }
+  // Checked again after the change, because its result is shown.
+  const changeOpen = async change => {
     const s = requireStarted()
-    if (await isVisible(s)) return s
-    throw new CallBoardError(`The board is hidden: ${status}.`)
+    await requireVisible(s)
+    const board = await mutate(s, change)
+    await requireVisible(s)
+    return board
   }
 
   const heldByOther = board =>
@@ -199,7 +209,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       const made = await io.run(['/bin/mkdir', '-p', '-m', '700', dir])
       if (made.exitCode !== 0) throw new CallBoardError(`Could not create ${dir}.`)
       const { meeting, database } = data
-      const s = { cli: binary, meetingId: meeting.id, path: `${dir}/${encodeURIComponent(database).slice(-180)}-${meeting.id}.json` }
+      const s = { cli: binary, meeting, path: `${dir}/${encodeURIComponent(database).slice(-180)}-${meeting.id}.json` }
       const fresh = emptyBoard(meeting)
       const change = b => {
         const board = isSameMeeting(b.meeting, meeting) ? b : fresh
@@ -208,6 +218,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       const board = await mutate(s, change, fresh)
       session = s
       status = 'live'
+      await requireVisible(s)
       return board
     },
 
@@ -218,11 +229,11 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     },
 
     async update(edit) {
-      return mutate(await requireVisible(), b => applyEdit(b, edit))
+      return changeOpen(b => applyEdit(b, edit))
     },
 
     async toggle(questionId) {
-      return mutate(await requireVisible(), b => toggleAsked(b, questionId))
+      return changeOpen(b => toggleAsked(b, questionId))
     },
 
     /** One pass. Safe to call on a timer: passes never overlap, and a quiet call costs no model request. */

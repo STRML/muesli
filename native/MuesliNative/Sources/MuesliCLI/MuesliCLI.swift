@@ -35,7 +35,7 @@ struct CLIContext {
             return
         }
 
-        self.supportDirectory = MuesliPaths.defaultSupportDirectoryURL()
+        self.supportDirectory = AppLane.defaultSupportDirectoryURL()
         self.databaseURL = self.supportDirectory.appendingPathComponent("muesli.db")
     }
 

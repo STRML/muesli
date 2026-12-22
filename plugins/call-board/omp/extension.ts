@@ -20,6 +20,7 @@ export default function callBoard(pi: ExtensionAPI) {
 		let failure = new Error("no model is signed in");
 		for (const model of [ctx.models.resolve("@smol"), ctx.models.current()]) {
 			if (!model) continue;
+			if (!(await engine?.board())) throw new Error(engine?.status);
 			const reply = await completeSimple(
 				model,
 				{ systemPrompt: [system], messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
@@ -32,17 +33,26 @@ export default function callBoard(pi: ExtensionAPI) {
 	};
 
 	const draw = async (ctx: ExtensionContext) => {
-		if (!engine?.isOpen || isHidden) return ctx.ui.setWidget(WIDGET, undefined);
+		if (!engine?.isOpen) return null;
 		const board = await engine.board();
 		const status = engine.status;
 		shown = board ? numbered(board).map(question => question.id) : [];
-		ctx.ui.setWidget(WIDGET, () => ({
+		if (isHidden) ctx.ui.setWidget(WIDGET, undefined);
+		else ctx.ui.setWidget(WIDGET, () => ({
 			render(width: number) {
 				const rows = board ? boardLines(board, status, { width, color: true }) : [status];
 				const hidden = rows.length - MAX_ROWS;
 				return hidden > 0 ? [...rows.slice(0, MAX_ROWS), `  ${hidden} more lines: /call-board all`] : rows;
 			},
 		}));
+		return board;
+	};
+	/** Draws, and returns the board only if it may still be shown. */
+	const drawBoard = async (ctx: ExtensionContext) => {
+		if (!engine?.isOpen) throw new Error("The call board is not open. Open it first.");
+		const board = await draw(ctx);
+		if (!board) throw new Error(engine.status);
+		return board;
 	};
 
 	// The reason for a refusal can be that the board on screen has to be hidden.
@@ -57,23 +67,16 @@ export default function callBoard(pi: ExtensionAPI) {
 
 	const open = async (ctx: ExtensionContext, edit?: object) => {
 		engine ??= createEngine({ id: `omp-${process.pid}`, io: nodeIO(), complete: complete(ctx) });
-		const board = await redrawOnRefusal(ctx, engine.open(edit));
+		await redrawOnRefusal(ctx, engine.open(edit));
 		isHidden = false;
 		timer ??= ctx.setInterval(async () => {
 			await engine?.tick();
 			await draw(ctx);
 		}, PERIOD_MS);
-		await draw(ctx);
-		return board;
+		return drawBoard(ctx);
 	};
 
 	const asText = (board: Board) => boardLines(board, engine?.status ?? "off", { ids: true }).join("\n");
-	const openBoard = async () => {
-		if (!engine?.isOpen) throw new Error("The call board is not open.");
-		const board = await engine.board();
-		if (!board) throw new Error(engine.status);
-		return board;
-	};
 	const answer = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 
 	const verbs: Record<string, (ctx: ExtensionContext, rest: string) => Promise<void>> = {
@@ -81,13 +84,10 @@ export default function callBoard(pi: ExtensionAPI) {
 			isHidden = true;
 			await draw(ctx);
 		},
-		all: async () => {
-			const board = await openBoard();
-			shown = numbered(board).map(question => question.id);
-			pi.sendMessage({ customType: WIDGET, content: asText(board), display: true, attribution: "user" }, { triggerTurn: false });
+		all: async ctx => {
+			pi.sendMessage({ customType: WIDGET, content: asText(await drawBoard(ctx)), display: true, attribution: "user" }, { triggerTurn: false });
 		},
 		asked: async (ctx, rest) => {
-			await openBoard();
 			const id = shown[Number(rest) - 1];
 			if (!id) throw new Error(`There is no question ${rest}.`);
 			await redrawOnRefusal(ctx, engine!.toggle(id));
@@ -129,9 +129,8 @@ export default function callBoard(pi: ExtensionAPI) {
 		approval: "write",
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!engine) throw new Error("The call board is not open. Open it first.");
-			const board = await redrawOnRefusal(ctx, engine.update(params as object));
-			await draw(ctx);
-			return answer(asText(board));
+			await redrawOnRefusal(ctx, engine.update(params as object));
+			return answer(asText(await drawBoard(ctx)));
 		},
 	});
 }

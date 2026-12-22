@@ -41,7 +41,7 @@ const callTool = async (name, args = {}) => {
   try {
     draw((await request('tools/call', { name, arguments: args })).structuredContent)
   } catch (error) {
-    head.textContent = `Not connected (${error.message}). Reopen the panel.`
+    draw({ board: null, status: `Not connected (${error.message}). Reopen the panel.` })
   }
 }
 

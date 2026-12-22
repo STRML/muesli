@@ -141,10 +141,10 @@ Transcribe behavior:
 
 All four `captures` commands use the existing version-1 JSON envelope with
 `command: "muesli-cli captures <verb>"`. Each accepts `--db-path` and
-`--support-dir`. Resolution is unchanged: explicit database (with explicit
+`--support-dir`. Resolution order: explicit database (with explicit
 support directory or its parent), explicit support directory, `MUESLI_DB_PATH`
-(with `MUESLI_SUPPORT_DIR` or its parent), `MUESLI_SUPPORT_DIR`, then the default
-support directory. Paths below are absolute and contained in the resolved
+(with `MUESLI_SUPPORT_DIR` or its parent), `MUESLI_SUPPORT_DIR`, then the
+support directory of the app the CLI is bundled in (`Muesli` when it is in none). Paths below are absolute and contained in the resolved
 support directory; paths inside an optional manifest remain relative.
 
 | Command | `data` |
