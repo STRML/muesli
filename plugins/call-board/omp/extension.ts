@@ -45,9 +45,19 @@ export default function callBoard(pi: ExtensionAPI) {
 		}));
 	};
 
+	// The reason for a refusal can be that the board on screen has to be hidden.
+	const redrawOnRefusal = async <T>(ctx: ExtensionContext, change: Promise<T>) => {
+		try {
+			return await change;
+		} catch (error) {
+			await draw(ctx);
+			throw error;
+		}
+	};
+
 	const open = async (ctx: ExtensionContext, edit?: object) => {
 		engine ??= createEngine({ id: `omp-${process.pid}`, io: nodeIO(), complete: complete(ctx) });
-		const board = await engine.open(edit);
+		const board = await redrawOnRefusal(ctx, engine.open(edit));
 		isHidden = false;
 		timer ??= ctx.setInterval(async () => {
 			await engine?.tick();
@@ -57,8 +67,7 @@ export default function callBoard(pi: ExtensionAPI) {
 		return board;
 	};
 
-	const asText = (board: Board | null) =>
-		board ? boardLines(board, engine?.status ?? "off", { ids: true }).join("\n") : "The board file is unreadable.";
+	const asText = (board: Board) => boardLines(board, engine?.status ?? "off", { ids: true }).join("\n");
 	const openBoard = async () => {
 		if (!engine?.isOpen) throw new Error("The call board is not open.");
 		const board = await engine.board();
@@ -81,7 +90,7 @@ export default function callBoard(pi: ExtensionAPI) {
 			await openBoard();
 			const id = shown[Number(rest) - 1];
 			if (!id) throw new Error(`There is no question ${rest}.`);
-			await engine?.toggle(id);
+			await redrawOnRefusal(ctx, engine!.toggle(id));
 			await draw(ctx);
 		},
 	};
@@ -120,7 +129,7 @@ export default function callBoard(pi: ExtensionAPI) {
 		approval: "write",
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!engine) throw new Error("The call board is not open. Open it first.");
-			const board = await engine.update(params as object);
+			const board = await redrawOnRefusal(ctx, engine.update(params as object));
 			await draw(ctx);
 			return answer(asText(board));
 		},

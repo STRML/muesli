@@ -13,6 +13,7 @@ const LEASE_MS = 120_000
 const LOCK_TRIES = 50
 const MAX_PROMPT_CHARS = 60_000
 const BUSY = 'The board is busy. Try again.'
+const SILENT = 'Muesli not answering'
 const PAUSED = 'paused, meeting is private'
 const APPS = ['Muesli', 'MuesliDev', 'MuesliDevA', 'MuesliDevB', 'MuesliDevC']
 
@@ -24,31 +25,47 @@ const STATE_ERRORS = {
   private: 'The current meeting is private in Muesli, so the call board stays off.',
 }
 
+/** A meeting's start time shifts by seconds when it is saved. More than this and the id belongs to another meeting. */
+const SAME_START_MS = 600_000
+const isSameMeeting = (a, b) => !(Math.abs(Date.parse(a.startTime) - Date.parse(b.startTime)) > SAME_START_MS)
+
+/** New lines come first within the size limit; what is left over goes to the lines just before them. */
+export function takeLines(lines, lastLine) {
+  let room = MAX_PROMPT_CHARS
+  const fits = line => (room -= line.text.length + 24) >= 0
+  const fresh = lines.filter(line => line.id > lastLine)
+  const end = fresh.findIndex((line, i) => !fits(line) && i > 0)
+  const taken = end === -1 ? fresh : fresh.slice(0, end)
+  const before = lines.filter(line => line.id <= lastLine).reverse()
+  const start = before.findIndex(line => !fits(line))
+  return [...(start === -1 ? before : before.slice(0, start)).reverse(), ...taken]
+}
+
 export function createEngine({ io, complete, id, now = Date.now }) {
-  // The board on screen: { cli, key, path, isPrivate }. A pass keeps the one it started with.
+  // The board on screen: { cli, meetingId, path }. A pass keeps the one it started with.
   let session = null
   let status = 'off'
   let writes = Promise.resolve()
   let isFollowing = false
   let tokens = 0
 
-  const live = async (binary, afterLine) => {
+  const live = async (binary, ...options) => {
     try {
-      const ran = await io.run([binary, 'meetings', 'live', '--after-line', String(afterLine)])
+      const ran = await io.run([binary, 'meetings', 'live', ...options.map(String)])
       const reply = JSON.parse(ran.stdout)
       return reply.ok ? { ...reply.data, database: reply.meta.dbPath } : null
     } catch {
       return null
     }
   }
-  // Meeting ids are only unique within one database.
-  const keyOf = ({ database, meeting }) =>
-    [database.slice(-150), meeting.id, meeting.startTime].map(part => String(part).replace(/\W+/g, '-')).join('-').replace(/^-/, '')
+  const readLines = (s, afterLine) => live(s.cli, '--meeting', s.meetingId, '--after-line', Math.max(0, afterLine))
 
-  // Muesli gives no title or id for a private meeting, so any private answer hides this board until its own meeting is live again.
-  const notePrivacy = (s, data) => {
-    if (data?.state === 'private') s.isPrivate = true
-    if (data?.state === 'live' && keyOf(data) === s.key) s.isPrivate = false
+  // Asked before a board is shown or changed. Without a clear answer from Muesli the board stays hidden.
+  const isVisible = async s => {
+    const data = await readLines(s, Number.MAX_SAFE_INTEGER)
+    if (data && data.state !== 'private') return true
+    status = data ? PAUSED : SILENT
+    return false
   }
 
   // Several builds can be installed. The one recording wins; a private call is reported, never skipped.
@@ -56,9 +73,8 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     const binaries = io.env.cli ? [io.env.cli] : APPS.map(app => `/Applications/${app}.app/Contents/MacOS/muesli-cli`)
     const found = []
     for (const binary of binaries) {
-      const data = await live(binary, 0)
+      const data = await live(binary)
       if (data) found.push({ binary, data })
-      if (session?.cli === binary) notePrivacy(session, data)
     }
     if (found.length === 0) throw new CallBoardError(NO_CLI)
     const isLive = f => f.data.state === 'live'
@@ -74,7 +90,11 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       return null
     }
   }
-  const isOnDisk = async s => (await io.run(['/bin/ls', s.path])).exitCode === 0
+  const isOnDisk = async s => {
+    const slash = s.path.lastIndexOf('/')
+    const listed = await io.run(['/bin/ls', s.path.slice(0, slash)])
+    return listed.exitCode !== 0 || listed.stdout.split('\n').includes(s.path.slice(slash + 1))
+  }
 
   // Another agent's session can have the same board open. The lock is a file holding its owner's token. One that a
   // crash left behind is cleared after about five seconds, and an owner that lost it that way does not save.
@@ -130,40 +150,35 @@ export function createEngine({ io, complete, id, now = Date.now }) {
 
   const requireVisible = async () => {
     const s = requireStarted()
-    notePrivacy(s, await live(s.cli, Number.MAX_SAFE_INTEGER))
-    if (!s.isPrivate) return s
-    status = PAUSED
-    throw new CallBoardError('The meeting is private in Muesli, so its board is hidden.')
+    if (await isVisible(s)) return s
+    throw new CallBoardError(`The board is hidden: ${status}.`)
   }
 
   const heldByOther = board =>
     board.updater && board.updater.id !== id && now() - board.updater.at < LEASE_MS
 
-  const takeLines = lines => {
-    let size = 0
-    const end = lines.findIndex(line => (size += line.text.length + 24) > MAX_PROMPT_CHARS)
-    return end === -1 ? lines : lines.slice(0, Math.max(1, end))
-  }
-
   const follow = async s => {
-    const data = await live(s.cli, Math.max(0, ((await load(s))?.lastLine ?? 0) - CONTEXT_LINES))
-    notePrivacy(s, data)
-    if (s.isPrivate) return PAUSED
-    if (!data) return 'Muesli not answering'
-    if (data.state !== 'live' || keyOf(data) !== s.key) return 'call ended'
     const board = await load(s)
     if (!board) return 'board file unreadable'
+    const news = await readLines(s, board.lastLine)
+    if (!news) return SILENT
+    if (news.state === 'private') return PAUSED
+    if (news.state !== 'live') return 'call ended'
     if (heldByOther(board)) return 'live, updated by another session'
-
-    const lines = takeLines(data.lines)
-    const lastLine = lines.at(-1)?.id ?? 0
-    if (lastLine <= board.lastLine) return data.meeting.status === 'recording' ? 'live' : 'call ended'
+    if (news.lines.length === 0) return news.meeting.status === 'recording' ? 'live' : 'call ended'
 
     const claimed = await mutate(s, b => (heldByOther(b) ? b : { ...b, updater: { id, at: now() } }))
     if (claimed.updater?.id !== id) return 'live, updated by another session'
+
+    // Read again now that this session holds the board: the meeting can have been marked private while it waited.
+    const data = await readLines(s, claimed.lastLine - CONTEXT_LINES)
+    if (data?.state !== 'live') return data?.state === 'private' ? PAUSED : SILENT
+    const lines = takeLines(data.lines, claimed.lastLine)
+    const lastLine = lines.at(-1)?.id ?? 0
     if (lastLine <= claimed.lastLine) return 'live'
     const spoken = lines.toSorted((a, b) => a.startSeconds - b.startSeconds)
     const reply = parseReply(await complete({ system: SYSTEM, prompt: promptFor(claimed, spoken), schema: REPLY_SCHEMA }))
+    if (!(await isVisible(s))) return status
     const saved = await mutate(s, b => (b.updater?.id !== id ? b : {
       ...applyReply(b, reply, claimed),
       lastLine,
@@ -183,10 +198,14 @@ export function createEngine({ io, complete, id, now = Date.now }) {
       const dir = io.env.dir || `${io.home}/.cache/muesli-call-board`
       const made = await io.run(['/bin/mkdir', '-p', '-m', '700', dir])
       if (made.exitCode !== 0) throw new CallBoardError(`Could not create ${dir}.`)
-      const key = keyOf(data)
-      const s = { cli: binary, key, path: `${dir}/${key}.json`, isPrivate: false }
-      const change = isEmptyEdit(edit) ? b => b : b => applyEdit(b, edit)
-      const board = await mutate(s, change, emptyBoard(data.meeting))
+      const { meeting, database } = data
+      const s = { cli: binary, meetingId: meeting.id, path: `${dir}/${encodeURIComponent(database).slice(-180)}-${meeting.id}.json` }
+      const fresh = emptyBoard(meeting)
+      const change = b => {
+        const board = isSameMeeting(b.meeting, meeting) ? b : fresh
+        return isEmptyEdit(edit) ? board : applyEdit(board, edit)
+      }
+      const board = await mutate(s, change, fresh)
       session = s
       status = 'live'
       return board
@@ -195,7 +214,7 @@ export function createEngine({ io, complete, id, now = Date.now }) {
     /** The board to show, or null when it is hidden or unreadable; `status` says which. */
     async board() {
       const s = requireStarted()
-      return s.isPrivate ? null : load(s)
+      return (await isVisible(s)) ? load(s) : null
     },
 
     async update(edit) {

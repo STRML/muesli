@@ -4,9 +4,9 @@ const MEETING = { id: 7, title: 'Bakery supplier', startTime: '2026-01-05T10:00:
 const LINE = { id: 1, time: '10:00:05', speaker: 'Others', startSeconds: 0, endSeconds: 5, text: 'Flour went up' }
 const REPLY = { now: 'Prices', changes: [{ op: 'ask', id: 'flour', topic: 'Flour', text: 'Until when?', priority: 'high' }] }
 
-const host = (on: any, data: object) => {
+const host = (on: any, data: any) => {
   const files = new Map<string, string>()
-  const seen = { ticks: [] as (() => Promise<void>)[], models: 0, opened: 0 }
+  const seen = { ticks: [] as (() => Promise<void>)[], models: 0, opened: 0, data }
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__call-board__${e.name}` } }))
   on('ui.open', () => (seen.opened++, { value: { isPlaced: true } }))
   on('env.get', (_: unknown, e: any) => ({ value: { HOME: '/h', MUESLI_CLI: '/m' }[e.name as string] }))
@@ -18,9 +18,10 @@ const host = (on: any, data: object) => {
   on('process.run', (_: unknown, e: any) => {
     const [bin, , from, to] = e.argv
     if (bin === '/bin/mv') files.set(to, files.get(from)!)
-    if (bin === '/bin/ls') return { value: { exitCode: files.has(e.argv[1]) ? 0 : 1, stdout: '', stderr: '' } }
     if (bin === '/bin/ln') files.set(from, files.get(e.argv[1])!)
-    return { value: { exitCode: 0, stdout: bin === '/m' ? JSON.stringify({ ok: true, data, meta: { dbPath: '/h/muesli.db' } }) : '', stderr: '' } }
+    const after = e.argv.includes('--after-line') ? Number(e.argv[e.argv.indexOf('--after-line') + 1]) : 0
+    const now = { ...seen.data, lines: seen.data.lines.filter((l: typeof LINE) => l.id > after) }
+    return { value: { exitCode: 0, stdout: bin === '/m' ? JSON.stringify({ ok: true, data: now, meta: { dbPath: '/h/muesli.db' } }) : '', stderr: '' } }
   })
   on('model.complete', () => (seen.models++, { value: { isAnswered: true, text: JSON.stringify(REPLY) } }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
@@ -57,6 +58,11 @@ test('nothing is read or sent until the board is opened, then a pass fills it an
   await ui.press({ key: 'flour' })
   expect(await ui.find({ type: 'Text', text: /HIGH PRIORITY/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^ASKED \(1\)$/ })).toBeDefined()
+
+  seen.data = { state: 'private', lines: [] }
+  await $.command.run({ command: 'call-board:call-board', args: '' } as never)
+  expect(await ui.find({ type: 'Text', text: /Flour/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /private/ })).toBeDefined()
   await ui.unmount()
 })
 

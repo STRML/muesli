@@ -7,7 +7,7 @@
 - `muesli-cli transcribe <file> [--format text|json|markdown] [--model parakeet-v3|parakeet-v2] [--summarize] [--save-meeting] [--title TITLE] [--output PATH]`
 - `muesli-cli meetings list [--limit N] [--folder-id ID]`
 - `muesli-cli meetings get <id>`
-- `muesli-cli meetings live [--after-line ID]`: the meeting recording now. `state` is `live`, `none`, or `private`; `live` adds `meeting` and `lines`
+- `muesli-cli meetings live [--meeting ID] [--after-line ID]`: the meeting recording now, or only the one you name. `state` is `live`, `none`, or `private`; `live` adds `meeting` and `lines`
 - `muesli-cli meetings update-notes <id> (--stdin | --file <path>)`
 - `muesli-cli dictations list [--limit N]`
 - `muesli-cli dictations get <id>`

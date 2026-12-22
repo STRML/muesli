@@ -62,6 +62,26 @@ struct MeetingsLiveCLITests {
         #expect(try LiveMeetingPayload.read(store, afterLine: 0).meeting?.id == id)
     }
 
+    @Test("asking about one meeting never reads another, and still reports its privacy after it ends")
+    func followsOneMeeting() throws {
+        let store = try makeStore()
+        let start = Date()
+        let first = try store.createLiveMeeting(title: "First", calendarEventID: nil, startTime: start)
+        try store.completeLiveMeeting(
+            id: first, title: "First", calendarEventID: nil, startTime: start, endTime: start.addingTimeInterval(60),
+            rawTranscript: "before", formattedNotes: "", micAudioPath: nil, systemAudioPath: nil
+        )
+        let second = try store.createLiveMeeting(title: "Second", calendarEventID: nil, startTime: start.addingTimeInterval(1))
+        try store.appendLiveTranscriptCheckpoints(meetingID: second, entries: [line("for the second", 0, 5)])
+
+        let ended = try LiveMeetingPayload.read(store, meeting: first, afterLine: 0)
+        #expect(ended.state == .none)
+        #expect(ended.lines.isEmpty)
+        #expect(try LiveMeetingPayload.read(store, meeting: second, afterLine: 0).lines.count == 1)
+        try store.setMeetingPrivate(id: first, isPrivate: true)
+        #expect(try LiveMeetingPayload.read(store, meeting: first, afterLine: 0).state == .isPrivate)
+    }
+
     @Test("an old meeting that is resumed is live before its first new line")
     func resumedMeetingIsLive() throws {
         let store = try makeStore()

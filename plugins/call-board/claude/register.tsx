@@ -52,7 +52,11 @@ const open = async ($: EngineInterface, edit?: object) => {
 }
 
 const asText = (b: Board) => boardLines(b, engine?.status ?? 'off', { ids: true }).join('\n')
-const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
+/** Redraws after a refusal, because the reason can be that the board on screen has to be hidden, and returns the reason. */
+const refuse = async ($: EngineInterface, error: unknown) => {
+  if (engine?.isOpen) await show($, await engine.board())
+  return error instanceof Error ? error.message : String(error)
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -81,7 +85,7 @@ export const register: Register = on => {
       await open($, context ? { context } : undefined)
       return { text: 'Call board opened. Click a question once you have asked it. Tell Claude the agenda or your goals to add them.' }
     } catch (error) {
-      return { text: reason(error) }
+      return { text: await refuse($, error) }
     }
   })
 
@@ -89,7 +93,7 @@ export const register: Register = on => {
     try {
       return { result: asText(await open($, e)) }
     } catch (error) {
-      return { deny: reason(error) }
+      return { deny: await refuse($, error) }
     }
   })
 
@@ -100,7 +104,7 @@ export const register: Register = on => {
       await show($, next)
       return { result: asText(next) }
     } catch (error) {
-      return { deny: reason(error) }
+      return { deny: await refuse($, error) }
     }
   })
 
@@ -111,7 +115,12 @@ export const register: Register = on => {
     if (!b) return <Text dimColor>{live === 'off' ? 'No call is open. Run /call-board during a Muesli recording.' : live}</Text>
 
     const toggle = async (id: string) => {
-      if (engine?.isOpen) await show($, await engine.toggle(id))
+      if (!engine?.isOpen) return
+      try {
+        await show($, await engine.toggle(id))
+      } catch (error) {
+        await refuse($, error)
+      }
     }
     const words = (item: Item, mark: string, isDim: boolean) => (
       <Text dimColor={isDim}>

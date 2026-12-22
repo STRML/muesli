@@ -22,7 +22,7 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
           files.set(argv[3], files.get(argv[2]))
           files.delete(argv[2])
         }
-        if (argv[0] === '/bin/ls') return { exitCode: files.has(argv[1]) ? 0 : 1, stdout: '' }
+        if (argv[0] === '/bin/ls') return w.ls ?? { exitCode: 0, stdout: [...files.keys()].map(path => path.replace('/boards/', '')).join('\n') }
         if (argv[0] === '/bin/ln') {
           if (files.has(argv[2])) return { exitCode: 1, stdout: '' }
           files.set(argv[2], files.get(argv[1]))
@@ -35,8 +35,11 @@ function world({ data, reply = { now: 'Prices', changes: [] }, files = new Map()
           return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { ...w.data, meeting }, meta: { dbPath: w.db } }) }
         }
         if (w.data instanceof Error) throw w.data
-        const since = Number(argv[4])
-        const shown = w.data.lines ? { ...w.data, lines: w.data.lines.filter(l => l.id > since) } : w.data
+        const option = name => (argv.includes(name) ? Number(argv[argv.indexOf(name) + 1]) : 0)
+        w.onRead?.()
+        const isOther = option('--meeting') && w.data.meeting && w.data.meeting.id !== option('--meeting')
+        const data = isOther ? { state: 'none', lines: [] } : w.data
+        const shown = data.lines ? { ...data, lines: data.lines.filter(l => l.id > option('--after-line')) } : data
         return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: shown, meta: { dbPath: w.db } }) }
       },
       async read(path) {
@@ -157,7 +160,7 @@ test('a reply does not undo what the person changed while it ran', async () => {
   assert.equal(board.answered[0].id, 'asked')
 })
 
-const LOCK = '/boards/home-x-Library-Application-Support-MuesliDev-muesli-db-7-2026-01-05T10-00-00Z.json.lock'
+const LOCK = '/boards/%2Fhome%2Fx%2FLibrary%2FApplication%20Support%2FMuesliDev%2Fmuesli.db-7.json.lock'
 
 test('two sessions that start together make one model call', async () => {
   const files = new Map()
@@ -166,7 +169,7 @@ test('two sessions that start together make one model call', async () => {
   await Promise.all([a.engine.tick(), b.engine.tick()])
   assert.equal(a.prompts.length + b.prompts.length, 1)
   assert.equal((await b.engine.board()).title, 'Renewal')
-  assert.deepEqual([...files.keys()], ['/boards/home-x-Library-Application-Support-MuesliDev-muesli-db-7-2026-01-05T10-00-00Z.json'])
+  assert.deepEqual([...files.keys()], ['/boards/%2Fhome%2Fx%2FLibrary%2FApplication%20Support%2FMuesliDev%2Fmuesli.db-7.json'])
 })
 
 test('a lock left by a crash is cleared, and a session that lost its lock does not save', async () => {
@@ -250,6 +253,61 @@ test('reopening after the meeting was marked private hides the board that was op
   assert.equal(await w.engine.board(), null)
 })
 
+test('a meeting marked private after it was read is not sent, and a reply that was on its way is dropped', async () => {
+  const early = world({ data: liveData(line('hello', 12)) })
+  await early.engine.open()
+  let reads = 0
+  early.onRead = () => { if (++reads === 2) early.data = { state: 'private', lines: [] } }
+  assert.match(await early.engine.tick(), /private/)
+  assert.equal(early.prompts.length, 0)
+
+  const late = world({ data: liveData(line('hello', 12)), reply: { now: 'Prices', changes: [ask('x')] } })
+  await late.engine.open()
+  late.during = () => { late.data = { state: 'private', lines: [] } }
+  assert.match(await late.engine.tick(), /private/)
+  assert.ok(![...late.files.values()].join('').includes('Prices'))
+})
+
+test('while Muesli gives no answer the board is hidden and cannot be changed', async () => {
+  const w = world({ data: liveData() })
+  await w.engine.open()
+  w.data = new Error('no answer')
+  assert.equal(await w.engine.board(), null)
+  await assert.rejects(w.engine.update({ title: 'x' }), /hidden/)
+})
+
+test('the board of an ended call stays readable, and the next call is never read into it', async () => {
+  const w = world({ data: liveData() })
+  await w.engine.open({ title: 'Renewal' })
+  w.data = { ...liveData(line('Someone else', 90)), meeting: { ...MEETING, id: 8 } }
+  assert.equal(await w.engine.tick(), 'call ended')
+  assert.equal(w.prompts.length, 0)
+  assert.equal((await w.engine.board()).title, 'Renewal')
+})
+
+test('a resumed meeting keeps its board though its start moved by seconds; a reused id starts a new one', async () => {
+  const files = new Map()
+  await world({ data: liveData(), files }).engine.open({ title: 'Renewal' })
+  const at = startTime => ({ ...liveData(), meeting: { ...MEETING, startTime } })
+  assert.equal((await world({ data: at('2026-01-05T10:00:03Z'), files }).engine.open()).title, 'Renewal')
+  assert.equal((await world({ data: at('2026-02-01T09:00:00Z'), files }).engine.open()).title, 'Bakery supplier')
+})
+
+test('long lines before the new ones never crowd the new ones out', async () => {
+  const lines = Array.from({ length: 14 }, (_, i) => line(`${i} ${'x'.repeat(5000)}`, i + 1))
+  const w = world({ data: liveData(...lines) })
+  await w.engine.open()
+  for (let i = 0; i < 3; i++) await w.engine.tick()
+  assert.equal((await w.engine.board()).lastLine, 14)
+  assert.ok(w.prompts.every(p => p.length < 70_000))
+})
+
+test('a folder that cannot be listed is not taken for a missing board', async () => {
+  const w = world({ data: liveData() })
+  w.ls = { exitCode: 1, stdout: '' }
+  await assert.rejects(w.engine.open(), /unreadable/)
+})
+
 test('a board that is there but cannot be read is reported, never replaced', async () => {
   const w = world({ data: liveData() })
   await w.engine.open({ title: 'Renewal' })
@@ -307,6 +365,12 @@ test('the model adds one question per reply and cannot exceed the high-priority 
   assert.equal(applyReply(board, { now: '', changes: [ask('a'), ask('b'), ask('c')] }).questions.length, 1)
   const full = applyChanges(board, Array.from({ length: MAX_HIGH + 2 }, (_, i) => ask(`q${i}`, 'high')))
   assert.equal(full.questions.filter(q => q.priority === 'high').length, MAX_HIGH)
+})
+
+test('one reply cannot answer a question and then ask it again', () => {
+  const board = applyChanges(emptyBoard(MEETING), [ask('price')])
+  const next = applyReply(board, { now: '', changes: [{ op: 'answer', id: 'price', text: 'Nine percent' }, ask('price')] })
+  assert.equal(next.questions.length, 0)
 })
 
 test('malformed changes are ignored', () => {

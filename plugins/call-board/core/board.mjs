@@ -108,6 +108,7 @@ export function applyReply(board, reply, seen = board) {
     .map(readChange)
     .filter(Boolean)
     .filter(c => traceOf(seen, c) === traceOf(board, c))
+    .filter((c, i, all) => c.op !== 'ask' || !all.slice(0, i).some(one => one.op === 'answer' && one.id === c.id))
     .filter(c => c.op !== 'ask' || known.has(c.id) || ++added === 1)
   return { ...applyChanges(board, changes), now: clip(reply.now) || board.now }
 }

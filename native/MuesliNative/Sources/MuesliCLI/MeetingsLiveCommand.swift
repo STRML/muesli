@@ -29,9 +29,13 @@ struct LiveMeetingPayload: Encodable {
     var meeting: Meeting?
     var lines: [Line] = []
 
-    static func read(_ store: DictationStore, afterLine: Int64) throws -> LiveMeetingPayload {
-        guard let id = try store.currentLiveMeetingID() else { return .init(state: .none) }
+    /// With `meeting`, reports on that meeting alone, also after it ends: `isPrivate` if it is private now, `live` while
+    /// it records, else `none`. Another meeting's transcript is never read.
+    static func read(_ store: DictationStore, meeting: Int64? = nil, afterLine: Int64) throws -> LiveMeetingPayload {
+        let current = try store.currentLiveMeetingID()
+        guard let id = meeting ?? current else { return .init(state: .none) }
         guard !CLIPrivacy.isPrivate(store, id: id) else { return .init(state: .isPrivate) }
+        guard id == current else { return .init(state: .none) }
         guard let live = try store.liveMeetingTranscript(id: id, afterLine: afterLine) else {
             return .init(state: .none)
         }
@@ -51,6 +55,7 @@ struct LiveMeetingPayload: Encodable {
 struct MeetingsLiveCommand: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "live", abstract: "Read the transcript of the meeting being recorded now.")
     @OptionGroup var global: GlobalOptions
+    @Option(name: .long, help: "Report on this meeting only, by id, also after it ends.") var meeting: Int64?
     @Option(name: .long, help: "Return only lines written after the line with this id.") var afterLine: Int64 = 0
 
     func run() throws {
@@ -60,7 +65,7 @@ struct MeetingsLiveCommand: ParsableCommand {
         let context = CLIContext(options: global)
         try ensureDatabaseAvailable(context, command: "muesli-cli meetings live")
         let (payload, warnings) = try withMigration(context) {
-            try LiveMeetingPayload.read(context.store, afterLine: afterLine)
+            try LiveMeetingPayload.read(context.store, meeting: meeting, afterLine: afterLine)
         }
         emitSuccess(command: "muesli-cli meetings live", data: payload, dbPath: context.databaseURL, warnings: warnings)
     }
