@@ -5437,6 +5437,71 @@ public final class DictationStore {
         return stringColumn(statement, index: 0)
     }
 
+    /// The newest meeting still recording or processing. A crash can leave a meeting in either state
+    /// for good, so it counts only if it started, or gained transcript, within `maxIdle`.
+    public func currentLiveMeetingID(maxIdle: TimeInterval = 15 * 60) throws -> Int64? {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        let sql = """
+        SELECT m.id FROM meetings m
+        WHERE m.deleted_at IS NULL AND m.meeting_status IN ('recording', 'processing')
+          AND (julianday('now') - MAX(
+                julianday(m.start_time),
+                COALESCE((SELECT julianday(MAX(c.created_at)) FROM meeting_transcript_checkpoints c
+                          WHERE c.meeting_id = m.id), 0))) * 86400 < ?1
+        ORDER BY (m.meeting_status = 'recording') DESC, julianday(m.start_time) DESC, m.id DESC
+        LIMIT 1
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, maxIdle)
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return sqlite3_column_int64(statement, 0)
+        case SQLITE_DONE: return nil
+        default: throw lastError(db)
+        }
+    }
+
+    /// Transcript lines of a live meeting that end after `sinceSeconds`, oldest first.
+    public func liveMeetingTranscript(id: Int64, sinceSeconds: Double = 0) throws -> LiveMeetingTranscript? {
+        guard let meeting = try meeting(id: id) else { return nil }
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        let sql = """
+        SELECT timestamp_label, speaker, start_seconds, end_seconds, text
+        FROM meeting_transcript_checkpoints
+        WHERE meeting_id = ?1 AND end_seconds > ?2 AND trim(text) <> ''
+        ORDER BY start_seconds ASC, id ASC
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        sqlite3_bind_double(statement, 2, sinceSeconds)
+        var entries: [LiveTranscriptCheckpointEntry] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw lastError(db) }
+            entries.append(LiveTranscriptCheckpointEntry(
+                timestampLabel: stringColumn(statement, index: 0),
+                speaker: stringColumn(statement, index: 1),
+                startSeconds: sqlite3_column_double(statement, 2),
+                endSeconds: sqlite3_column_double(statement, 3),
+                text: stringColumn(statement, index: 4).trimmingCharacters(in: .whitespacesAndNewlines)
+            ))
+        }
+        return LiveMeetingTranscript(
+            meetingID: id, title: meeting.title, startTime: meeting.startTime,
+            status: meeting.status, entries: entries
+        )
+    }
+
     private func liveTranscriptCheckpointText(meetingID: Int64, db: OpaquePointer?) throws -> String? {
         let sql = """
         SELECT timestamp_label, speaker, text

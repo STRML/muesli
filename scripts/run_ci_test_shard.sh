@@ -438,6 +438,7 @@ case "${shard}" in
       LiveStudioSummaryTests
       MeetingVaultExporterTests
       PrivateMeetingCLISyncTests
+      MeetingsLiveCLITests
       PrivateMeetingICloudRemovalTests
       PrivateMeetingChatTests
       PrivateMeetingExportTests
