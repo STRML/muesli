@@ -51,6 +51,9 @@ const open = async ($: EngineInterface, edit?: object) => {
   return opened
 }
 
+// Closing the pane is how the user says stop, so nothing more is sent until they open it again.
+const isPaneOpen = async ($: EngineInterface) => (await $.ui.panes()).some(pane => pane.id === PANE)
+
 const asText = (b: Board) => boardLines(b, engine?.status ?? 'off', { ids: true }).join('\n')
 /** Redraws after a refusal, because the reason can be that the board on screen has to be hidden, and returns the reason. */
 const refuse = async ($: EngineInterface, error: unknown) => {
@@ -71,7 +74,7 @@ export const register: Register = on => {
       inputSchema: EDIT_SCHEMA,
     })
     $.clock.every(PERIOD_MS, async () => {
-      if (!engine?.isOpen) return
+      if (!engine?.isOpen || !(await isPaneOpen($))) return
       await engine.tick()
       await show($, await engine.board())
     })

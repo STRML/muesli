@@ -6,9 +6,10 @@ const REPLY = { now: 'Prices', changes: [{ op: 'ask', id: 'flour', topic: 'Flour
 
 const host = (on: any, data: any) => {
   const files = new Map<string, string>()
-  const seen = { ticks: [] as (() => Promise<void>)[], models: 0, opened: 0, data }
+  const seen = { ticks: [] as (() => Promise<void>)[], models: 0, opened: 0, panes: [] as { id: string }[], data }
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__call-board__${e.name}` } }))
-  on('ui.open', () => (seen.opened++, { value: { isPlaced: true } }))
+  on('ui.open', (_: unknown, e: any) => (seen.opened++, (seen.panes = [{ id: e.id }]), { value: { isPlaced: true } }))
+  on('ui.panes', () => ({ value: seen.panes }))
   on('env.get', (_: unknown, e: any) => ({ value: { HOME: '/h', MUESLI_CLI: '/m' }[e.name as string] }))
   on('fs.read', (_: unknown, e: any) => {
     if (!files.has(e.path)) throw new Error('missing')
@@ -66,6 +67,20 @@ test('nothing is read or sent until the board is opened, then a pass fills it an
   expect(await ui.find({ type: 'Text', text: /Flour/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /private/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('closing the pane stops updates until the board is opened again', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = host(on, { state: 'live', meeting: MEETING, lines: [LINE] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'call-board:call-board', args: '' } as never)
+  seen.panes = []
+  await clock.advance(60_000)
+  expect(seen.models).toBe(0)
+
+  await $.command.run({ command: 'call-board:call-board', args: '' } as never)
+  await clock.advance(20_000)
+  expect(seen.models).toBe(1)
 })
 
 test('a private meeting opens no pane', async ($, on) => {

@@ -13,7 +13,7 @@
     {
       "name": "call-board",
       "source": "./plugins/call-board",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Live board for the call Muesli is recording: what to ask, what was answered, topics and agenda."
     }
   ]
