@@ -9,6 +9,12 @@
       "source": "./plugins/muesli",
       "version": "0.2.0",
       "description": "Analyze muesli transcripts and use the local muesli CLI on macOS."
+    },
+    {
+      "name": "call-board",
+      "source": "./plugins/call-board",
+      "version": "0.1.0",
+      "description": "Live board for the call Muesli is recording: what to ask, what was answered, topics and agenda."
     }
   ]
 }

@@ -1,0 +1,34 @@
+{
+  "name": "call-board",
+  "version": "0.1.0",
+  "description": "Live board for the call Muesli is recording: questions to ask, answers, topics and agenda, beside the chat.",
+  "author": {
+    "name": "Muesli"
+  },
+  "homepage": "https://github.com/STRML/muesli/tree/main/plugins/call-board",
+  "repository": "https://github.com/STRML/muesli",
+  "license": "MIT",
+  "keywords": [
+    "muesli",
+    "meetings",
+    "live"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./codex.mcp.json",
+  "interface": {
+    "displayName": "Call board",
+    "shortDescription": "Live questions and answers for your current call",
+    "longDescription": "Follows the meeting Muesli is recording on this Mac and keeps a board beside the chat: what to ask, what was answered, topics and agenda.",
+    "developerName": "Muesli",
+    "category": "Productivity",
+    "capabilities": [
+      "Read the current Muesli call",
+      "Show a live side panel"
+    ],
+    "defaultPrompt": [
+      "Open the call board for this call."
+    ],
+    "logo": "./assets/icon.png",
+    "composerIcon": "./assets/icon.png"
+  }
+}

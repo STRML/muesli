@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Call board</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 12px 14px; font: 13px/1.45 var(--font-sans, system-ui, sans-serif);
+    background: var(--color-background-primary, Canvas); color: var(--color-text-primary, CanvasText);
+  }
+  header { color: var(--color-text-secondary, GrayText); }
+  h2 { font-size: 11px; letter-spacing: .04em; margin: 16px 0 4px; }
+  h2.high { color: var(--color-text-warning, #b45309); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li, li button { display: flex; gap: 7px; text-align: left; }
+  li { padding: 3px 0; }
+  li button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  li button:hover b { text-decoration: underline; }
+  .asked { opacity: .6; }
+  #open { font: inherit; margin-top: 10px; }
+</style>
+</head>
+<body>
+<header id="head">Connecting</header>
+<main id="board"></main>
+<script type="module">
+/*BOARD_MODULE*/
+
+// The MCP Apps bridge: JSON-RPC to the host over postMessage (protocol 2026-01-26).
+const REFRESH_MS = 3000
+const ANSWER_MS = 20_000
+const pending = new Map()
+let nextId = 1
+const post = message => parent.postMessage({ jsonrpc: '2.0', ...message }, '*')
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = nextId++
+  pending.set(id, { resolve, reject })
+  setTimeout(() => {
+    if (pending.delete(id)) reject(new Error('no answer'))
+  }, ANSWER_MS)
+  post({ id, method, params })
+})
+// Answers can arrive out of order. One that was asked for before the one on screen is old, and is not drawn.
+let asked = 0
+let latest = 0
+const callTool = async (name, args = {}) => {
+  const turn = ++asked
+  const show = state => {
+    if (turn < latest) return
+    latest = turn
+    draw(state)
+  }
+  try {
+    const { structuredContent } = await request('tools/call', { name, arguments: args })
+    show(structuredContent ?? { board: null, status: 'No board came back. Reopen the panel.' })
+  } catch (error) {
+    show({ board: null, status: `Not connected (${error.message}). Reopen the panel.` })
+  }
+}
+
+const head = document.getElementById('head')
+const main = document.getElementById('board')
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children)
+  return node
+}
+
+function words(item, mark) {
+  const text = el('span', {}, el('b', {}, item.topic), item.topic && item.text ? ': ' : '', item.text)
+  return [el('span', { ariaHidden: 'true' }, mark), text]
+}
+function row(key, section, item) {
+  if (!section.canToggle) return el('li', {}, ...words(item, section.mark))
+  const button = el('button', { type: 'button', onclick: () => callTool('toggle_call_question', { board: key, id: item.id }) }, ...words(item, section.mark))
+  button.setAttribute('aria-pressed', String(section.key === 'asked'))
+  return el('li', { className: section.key }, button)
+}
+
+let drawn = ''
+function draw(state) {
+  if (!state || JSON.stringify(state) === drawn) return
+  drawn = JSON.stringify(state)
+  const { board, status } = state
+  if (!board) {
+    head.textContent = status === 'off' ? 'No call is open.' : status
+    main.replaceChildren(el('button', { id: 'open', type: 'button', onclick: () => callTool('open_call_board') }, 'Open the board for this call'))
+    return
+  }
+  head.textContent = headingOf(board, status)
+  const shown = sections(board)
+  main.replaceChildren(
+    ...(board.now ? [el('div', {}, `Now: ${board.now}`)] : []),
+    ...shown.map(section => el('section', {},
+      el('h2', { className: section.key }, `${section.title} (${section.items.length})`),
+      el('ul', {}, ...section.items.map(item => row(board.key, section, item))))),
+    ...(shown.length ? [] : [el('p', {}, 'Listening. Questions and answers show up here.')]),
+  )
+}
+
+function applyHost(context) {
+  if (context?.theme) document.documentElement.style.colorScheme = context.theme
+  for (const [name, value] of Object.entries(context?.styles?.variables ?? {})) {
+    if (value) document.documentElement.style.setProperty(name, value)
+  }
+}
+
+addEventListener('message', event => {
+  if (event.source !== parent || event.data?.jsonrpc !== '2.0') return
+  const { id, method, params, result, error } = event.data
+  if (method === 'ping') return post({ id, result: {} })
+  // The result itself can be older than a refusal, so it only says that there is something new to ask for.
+  if (method === 'ui/notifications/tool-result') return void callTool('watch_call_board')
+  if (method === 'ui/notifications/host-context-changed') return applyHost(params)
+  const waiting = !method && pending.get(id)
+  if (!waiting) return
+  pending.delete(id)
+  error ? waiting.reject(new Error(error.message)) : waiting.resolve(result)
+})
+
+const host = await request('ui/initialize', {
+  protocolVersion: '2026-01-26',
+  appInfo: { name: 'call-board', version: '0.1.0' },
+  appCapabilities: {},
+})
+applyHost(host.hostContext)
+post({ method: 'ui/notifications/initialized' })
+let isRefreshing = false
+setInterval(async () => {
+  if (isRefreshing) return
+  isRefreshing = true
+  await callTool('watch_call_board')
+  isRefreshing = false
+}, REFRESH_MS)
+</script>
+</body>
+</html>

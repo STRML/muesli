@@ -8,9 +8,7 @@ private struct MCPDirectory: ParsableArguments {
         if let path = supportDir ?? ProcessInfo.processInfo.environment["MUESLI_SUPPORT_DIR"] {
             return .init(supportDirectory: URL(fileURLWithPath: path, isDirectory: true))
         }
-        let app = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let name = app.flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "MuesliSupportDirectoryName") as? String }
-        return .init(supportDirectory: MuesliPaths.defaultSupportDirectoryURL(appName: name ?? "Muesli"))
+        return .init(supportDirectory: AppLane.defaultSupportDirectoryURL())
     }
 }
 

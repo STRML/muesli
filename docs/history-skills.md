@@ -52,7 +52,8 @@ content is available with `meetings get`. The sample is deliberately partial;
 it cannot establish that nothing else happened that day. Optional history reads
 return at most 16 KB and explicitly flag truncation.
 
-Use `--support-dir` on history commands to select a dev app's data directory.
+Each app's bundled CLI reads that app's own data. Use `--support-dir` on history
+commands to select another data directory.
 CLI requests run retrieval only; the external agent uses its own model to execute
 the task instructions. They do not run the app's configured hosted model, launch
 the app, change capture settings, or execute suggested follow-ups.

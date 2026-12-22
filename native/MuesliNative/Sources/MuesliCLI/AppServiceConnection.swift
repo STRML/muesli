@@ -7,10 +7,10 @@ struct AppServiceConnection {
     let socketPath: String
     let hostRequirement: SecRequirement
     init(socketName: String) throws {
-        guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { throw CLIError.invalidInput("Use the app’s bundled muesli-cli.") }
-        let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard let executable = Bundle.main.executableURL else { throw CLIError.invalidInput("Use the app’s bundled muesli-cli.") }
+        let app = AppLane.appURL(of: executable)
         var code: SecStaticCode?, requirement: SecRequirement?
-        guard let bundle = Bundle(url: app), let name = bundle.object(forInfoDictionaryKey: "MuesliSupportDirectoryName") as? String,
+        guard let name = AppLane.supportDirectoryName(of: executable),
               SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
               SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess, let requirement else {
             throw CLIError.invalidInput("Use the running app’s bundled muesli-cli.")

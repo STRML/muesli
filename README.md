@@ -117,6 +117,12 @@ claude plugin install muesli@muesli
 
 Transcripts shared with ChatGPT or a hosted Codex model become part of that assistant's context and may be processed by its provider. Read the [plugin setup guide and example prompts](https://muesli.works/blog/muesli-chatgpt-codex-plugin/) for the full workflow.
 
+## Call board
+
+`/call-board` keeps a live board beside your agent's chat during a call: what to ask, what was answered, topics, and agenda. It works in Claude Code, omp, Codex, Antigravity, and any terminal. The board needs `muesli-cli meetings live`, which this fork's MuesliDev includes.
+
+→ [Install and use the call board](plugins/call-board/README.md)
+
 ## Agent CLI
 
 The CLI ships inside Muesli.app and works with Codex, Claude Code, and other agents with local shell access. The agent can analyze transcripts using its own model without a separate Muesli summary API key.
@@ -125,6 +131,7 @@ The CLI ships inside Muesli.app and works with Codex, Claude Code, and other age
 export PATH="/Applications/Muesli.app/Contents/MacOS:$PATH"
 muesli-cli spec
 muesli-cli meetings list --limit 10
+muesli-cli meetings live
 muesli-cli meetings get 42 # Replace 42 with an ID from the list
 muesli-cli transcribe interview.m4a --format json
 muesli-cli diarize meeting.wav # JSON segments of start, end, speaker

@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+const { readFileSync } = require('node:fs')
+const flag = process.argv.indexOf('--after-line')
+const after = flag === -1 ? 0 : Number(process.argv[flag + 1])
+const data = JSON.parse(readFileSync(process.env.FAKE_CALL, 'utf8'))
+const lines = data.lines.map((line, i) => ({ id: i + 1, ...line })).filter(line => line.id > after)
+console.log(JSON.stringify({ ok: true, data: { ...data, lines }, meta: { dbPath: '/Library/MuesliDev/muesli.db' } }))

@@ -1,0 +1,19 @@
+{
+  "name": "call-board",
+  "version": "0.1.0",
+  "description": "Live board for the call Muesli is recording: questions to ask, answers, topics and agenda, beside the chat.",
+  "author": {
+    "name": "Muesli"
+  },
+  "homepage": "https://github.com/STRML/muesli/tree/main/plugins/call-board",
+  "repository": "https://github.com/STRML/muesli",
+  "license": "MIT",
+  "keywords": [
+    "muesli",
+    "meetings",
+    "live",
+    "transcription"
+  ],
+  "hooks": "./claude/hooks.json",
+  "types": "./claude/types.d.ts"
+}

@@ -1,0 +1,3 @@
+# Claude Code writes these beside a mod it loads.
+.claude-plugin/types/
+tsconfig.json

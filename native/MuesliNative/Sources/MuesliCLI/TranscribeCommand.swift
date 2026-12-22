@@ -790,7 +790,7 @@ struct HostedCLITranscriber: AudioTranscribing {
     var transcribeFile: FileTranscriber
 
     init(
-        supportDirectory: URL = MuesliPaths.defaultSupportDirectoryURL(),
+        supportDirectory: URL = AppLane.defaultSupportDirectoryURL(),
         openRouterModelOverride: String? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         loadConfig: @escaping ConfigLoader = { CLISummaryConfig.load(from: $0) },

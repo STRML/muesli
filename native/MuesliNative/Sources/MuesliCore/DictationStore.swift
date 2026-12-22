@@ -5437,6 +5437,93 @@ public final class DictationStore {
         return stringColumn(statement, index: 0)
     }
 
+    /// The newest meeting still recording or processing. A crash can leave a meeting in either state
+    /// for good, so it counts only if it started, resumed, or gained transcript within `maxIdle`.
+    public func currentLiveMeetingID(maxIdle: TimeInterval = 15 * 60) throws -> Int64? {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        let sql = """
+        SELECT m.id FROM meetings m
+        WHERE m.deleted_at IS NULL AND m.meeting_status IN ('recording', 'processing')
+          AND (julianday('now') - MAX(
+                julianday(m.start_time),
+                COALESCE((SELECT julianday(MAX(c.created_at)) FROM meeting_transcript_checkpoints c
+                          WHERE c.meeting_id = m.id), 0),
+                COALESCE((SELECT julianday(r.created_at) FROM meeting_resume_snapshots r
+                          WHERE r.meeting_id = m.id), 0))) * 86400 < ?1
+        ORDER BY (m.meeting_status = 'recording') DESC, julianday(m.start_time) DESC, m.id DESC
+        LIMIT 1
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, maxIdle)
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return sqlite3_column_int64(statement, 0)
+        case SQLITE_DONE: return nil
+        default: throw lastError(db)
+        }
+    }
+
+    /// Transcript lines of a live meeting written after line `afterLine`, in the order they were written.
+    public func liveMeetingTranscript(id: Int64, afterLine: Int64 = 0) throws -> LiveMeetingTranscript? {
+        let db = try openDatabase()
+        defer { sqlite3_close(db) }
+        guard let heading = try liveMeetingHeading(id: id, db: db) else { return nil }
+        let sql = """
+        SELECT id, timestamp_label, speaker, start_seconds, end_seconds, text
+        FROM meeting_transcript_checkpoints
+        WHERE meeting_id = ?1 AND id > ?2 AND trim(text) <> ''
+        ORDER BY id ASC
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        sqlite3_bind_int64(statement, 2, afterLine)
+        var lines: [LiveMeetingTranscript.Line] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw lastError(db) }
+            lines.append(.init(id: sqlite3_column_int64(statement, 0), entry: LiveTranscriptCheckpointEntry(
+                timestampLabel: stringColumn(statement, index: 1),
+                speaker: stringColumn(statement, index: 2),
+                startSeconds: sqlite3_column_double(statement, 3),
+                endSeconds: sqlite3_column_double(statement, 4),
+                text: stringColumn(statement, index: 5).trimmingCharacters(in: .whitespacesAndNewlines)
+            )))
+        }
+        return LiveMeetingTranscript(
+            meetingID: id, title: heading.title, startTime: heading.startTime,
+            status: heading.status, lines: lines
+        )
+    }
+
+    /// Leaves out the saved transcript and notes, which a resumed meeting has from before.
+    private func liveMeetingHeading(
+        id: Int64, db: OpaquePointer?
+    ) throws -> (title: String, startTime: String, status: MeetingStatus)? {
+        let sql = "SELECT title, start_time, meeting_status FROM meetings WHERE id = ? AND deleted_at IS NULL"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw lastError(db)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW:
+            let status = MeetingStatus(rawValue: stringColumn(statement, index: 2)) ?? .completed
+            return (stringColumn(statement, index: 0), stringColumn(statement, index: 1), status)
+        case SQLITE_DONE: return nil
+        default: throw lastError(db)
+        }
+    }
+
     private func liveTranscriptCheckpointText(meetingID: Int64, db: OpaquePointer?) throws -> String? {
         let sql = """
         SELECT timestamp_label, speaker, text

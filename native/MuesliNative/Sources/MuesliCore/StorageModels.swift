@@ -155,6 +155,21 @@ public struct SyncTextRecord: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+/// The meeting being recorded now, and the part of its transcript that has been written so far.
+public struct LiveMeetingTranscript: Sendable, Equatable {
+    public let meetingID: Int64
+    public let title: String
+    public let startTime: String
+    public let status: MeetingStatus
+    public let lines: [Line]
+
+    public struct Line: Sendable, Equatable {
+        /// Grows with every line written and is never reused, so it is the cursor for reading only what is new.
+        public let id: Int64
+        public let entry: LiveTranscriptCheckpointEntry
+    }
+}
+
 public struct LiveTranscriptCheckpointEntry: Sendable, Equatable {
     public let timestampLabel: String
     public let speaker: String

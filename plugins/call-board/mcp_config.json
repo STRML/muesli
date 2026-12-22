@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "call-board": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.mjs",
+        "--model-cli",
+        "agy"
+      ]
+    }
+  }
+}

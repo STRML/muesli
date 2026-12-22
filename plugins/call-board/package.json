@@ -1,0 +1,19 @@
+{
+  "name": "muesli-call-board",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Live call board for Muesli",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "omp": {
+    "extensions": [
+      "./omp/extension.ts"
+    ]
+  }
+}
