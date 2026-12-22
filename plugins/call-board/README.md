@@ -60,7 +60,7 @@ The board sits above the editor. Questions are numbered.
 | `/call-board all` | print the whole board in the chat |
 | `/call-board hide` | take it off screen while it keeps updating. `/call-board` brings it back |
 
-Updates use the model set as `@smol`. If that model returns an error, the chat's own model is used.
+Updates use the model set as `@smol`. If that model isn't set up or doesn't finish its reply, the chat's own model is used.
 
 ### Codex
 
@@ -119,8 +119,8 @@ In any harness, tell your agent what to change:
   | Board | Updates run through |
   |---|---|
   | Claude Code | Haiku, with your Claude Code sign-in |
-  | omp | your `@smol` model, or the chat's model if that one returns an error |
-  | Codex app | `codex exec` with its default settings. A custom provider in your Codex config is not used |
+  | omp | your `@smol` model, or the chat's model if that one isn't set up or doesn't finish its reply |
+  | Codex app | `codex exec`, without your Codex config. A custom provider set there is not used |
   | Antigravity app | `agy -p` |
   | Terminal | the CLI you pick with `--model-cli` |
 
