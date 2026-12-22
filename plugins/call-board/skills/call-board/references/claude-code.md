@@ -8,6 +8,6 @@ The plugin's mod draws a pane beside the chat and updates it with Haiku through 
 
 The user clicks a question to mark it asked, and clicks again to undo.
 
-The pane takes a dock seat only in a wide enough terminal. If the user cannot see it, ask them to widen the window and run `/call-board` again.
+The pane sits beside the chat only in the fullscreen view and a wide enough terminal. If the user sees a short box above the prompt, tell them to run `/tui fullscreen`. If they cannot see it, ask them to widen the window and run `/call-board` again.
 
 If neither tool exists, the installed Claude Code does not load mods. Use `terminal.md`.

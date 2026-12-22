@@ -119,7 +119,11 @@ Transcripts shared with ChatGPT or a hosted Codex model become part of that assi
 
 ## Call board
 
-`/call-board` keeps a live board beside your agent's chat during a call: what to ask, what was answered, topics, and agenda. It works in Claude Code, omp, Codex, Antigravity, and any terminal. The board needs `muesli-cli meetings live`, which this fork's MuesliDev includes.
+`/call-board` keeps a live board beside your agent's chat during a call: what to ask, what was answered, topics, and agenda. It works in Claude Code, omp, Codex, Antigravity, and any terminal.
+
+**It works only with MuesliDev built from this fork.** The official Muesli download and the Homebrew cask above don't have the command it reads calls with.
+
+![The call board beside a Claude Code chat during a made-up call](docs/screenshots/call-board/claude-code.gif)
 
 → [Install and use the call board](plugins/call-board/README.md)
 

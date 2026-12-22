@@ -1,6 +1,13 @@
 # Call board
 
-A live board for the call that [Muesli](https://muesli.works) is recording. It is a plugin in the Muesli repository, not a separate app. It sits beside your agent's chat and lists what to ask, what was answered, the topics, and the agenda.
+A live board for the call you are recording. It sits beside your agent's chat and lists what to ask, what was answered, the topics, and the agenda.
+
+> [!IMPORTANT]
+> **This works only with the [STRML/muesli](https://github.com/STRML/muesli) fork.** The board reads the call through `muesli-cli meetings live`, a command that the official Muesli app doesn't have. Installing or updating the official app won't add it. [Build MuesliDev from the fork](#1-build-mueslidev-from-this-fork) first, and record your calls in MuesliDev.
+
+![The board open beside a Claude Code chat, filling in as a supplier call goes on](../../docs/screenshots/call-board/claude-code.gif)
+
+The recordings on this page show a made-up call, sped up.
 
 ```
 Weekly supplier call, updated 10:42, live
@@ -18,11 +25,26 @@ ANSWERED (1)
 
 ## Install
 
-You need a Muesli build that includes `muesli-cli meetings live`. MuesliDev from [STRML/muesli](https://github.com/STRML/muesli) has it. Codex, Antigravity, and the terminal board also need Node 20 or later.
+### 1. Build MuesliDev from this fork
+
+You need an Apple Silicon Mac and the [Xcode version listed in the main README](../../README.md#install).
+
+```sh
+git clone https://github.com/STRML/muesli.git
+cd muesli
+./scripts/build_localvqe.sh
+MUESLI_SKIP_SIGN=1 ./scripts/dev-test.sh
+```
+
+This installs `MuesliDev.app`. It has its own settings and recordings, so it can sit next to the official app.
+
+### 2. Install the plugin
+
+Codex, Antigravity, and the terminal board also need Node 20 or later. `<checkout>` is the folder you cloned above.
 
 | Harness | Where the board shows | Install |
 |---|---|---|
-| Claude Code | Pane beside the chat | `claude plugin marketplace add STRML/muesli --sparse .claude-plugin plugins/call-board`<br>`claude plugin install call-board@muesli` |
+| Claude Code | Pane beside the chat, in fullscreen view | `claude plugin marketplace add STRML/muesli --sparse .claude-plugin plugins/call-board`<br>`claude plugin install call-board@muesli` |
 | omp | Above the editor | `omp plugin marketplace add STRML/muesli`<br>`omp plugin install call-board@muesli` |
 | Codex | Side panel in the app, split pane with the CLI | `codex plugin marketplace add STRML/muesli --sparse .agents/plugins --sparse plugins/call-board`<br>`codex plugin add call-board@muesli` |
 | Antigravity | Side pane in the app, split pane with the CLI | `agy plugin install <checkout>/plugins/call-board` |
@@ -35,8 +57,8 @@ If you already added the `muesli` marketplace from another repository, remove it
 ## Use it
 
 ```
-start recording in Muesli ─▶ open the board ─▶ talk ─▶ mark questions as you ask them
-                             /call-board               the rest updates itself
+start recording in MuesliDev ─▶ open the board ─▶ talk ─▶ mark questions as you ask them
+                                /call-board               the rest updates itself
 ```
 
 The board checks for new speech every 20 seconds. The update then takes as long as your model does, often a few seconds and about 30 in Antigravity. Add background when you open it, and the questions get better: who is on the call, what you want from it, and how names are spelled.
@@ -47,11 +69,15 @@ The board checks for new speech every 20 seconds. The update then takes as long 
 /call-board supplier renewal, I need the price locked
 ```
 
-A pane opens beside the chat. Click a question once you have asked it, and click it again to undo. If you can't see the pane, widen the window and run `/call-board` again.
+A pane opens beside the chat. Click a question once you have asked it, and click it again to undo.
+
+The side pane needs Claude Code's fullscreen view and a wide window. If the board shows as a short box above the prompt, run `/tui fullscreen`. If you can't see it at all, widen the window and run `/call-board` again.
 
 ### omp
 
 The board sits above the editor. Questions are numbered.
+
+![The board above the omp editor, with a question being marked asked](../../docs/screenshots/call-board/omp.gif)
 
 | Type | To |
 |---|---|
@@ -71,6 +97,10 @@ $call-board supplier renewal, I need the price locked
 - **App:** the board opens in the side panel. Click a question to mark it asked. Keep the panel open: about a minute after you close it, updates stop.
 - **CLI:** there is no side panel, so Codex opens the [terminal board](#any-terminal) in a tmux or cmux split, or gives you the command to run in a second window.
 
+![The board panel, with a question being marked asked](../../docs/screenshots/call-board/app-panel.gif)
+
+This is the panel that the Codex and Antigravity apps load, recorded in a browser.
+
 ### Antigravity
 
 ```
@@ -88,6 +118,8 @@ This works with any agent, or with none. It needs one of `claude`, `codex`, `agy
 node <checkout>/plugins/call-board/bin/call-board.mjs --model-cli claude --context 'supplier renewal'
 ```
 
+![The board running in a plain terminal](../../docs/screenshots/call-board/terminal.gif)
+
 Type a question's number and press Enter to mark it asked. It moves to **Asked**, and the numbers can change: to undo it, enter the number it has now. Type `q` and press Enter to quit. `--help` lists the other options.
 
 ### Change the board by asking
@@ -103,7 +135,8 @@ In any harness, tell your agent what to change:
 
 | You see | Do this |
 |---|---|
-| `No meeting is recording in Muesli right now.` | Start the recording, then open the board again. |
+| `Call board needs MuesliDev from https://github.com/STRML/muesli` | You have no Muesli, or only the official one. [Build MuesliDev](#1-build-mueslidev-from-this-fork). |
+| `No meeting is recording in Muesli right now.` | Start the recording in MuesliDev, then open the board again. A recording in the official app is not seen. |
 | `The current meeting is private in Muesli` | Nothing. Private meetings are always refused. |
 | `paused, meeting is private` | The meeting was marked private during the call. The board stays hidden while it is private. |
 | `retrying (...)` | The last update failed, and the reason is in the brackets. The board tries again by itself. |
