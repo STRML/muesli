@@ -1,6 +1,6 @@
 # Call board
 
-A live board for the call that [Muesli](https://muesli.works) is recording. It sits beside your agent's chat and lists what to ask, what was answered, the topics, and the agenda.
+A live board for the call that [Muesli](https://muesli.works) is recording. It is a plugin in the Muesli repository, not a separate app. It sits beside your agent's chat and lists what to ask, what was answered, the topics, and the agenda.
 
 ```
 Weekly supplier call, updated 10:42, live
@@ -28,14 +28,87 @@ You need a Muesli build that includes `muesli-cli meetings live`. MuesliDev from
 | Antigravity | Side pane in the app, split pane with the CLI | `agy plugin install <checkout>/plugins/call-board` |
 | Anything else | The terminal you run it in | `node <checkout>/plugins/call-board/bin/call-board.mjs` |
 
+Start a new session after you install it.
+
 If you already added the `muesli` marketplace from another repository, remove it first. The two share a name.
 
-## Use
+## Use it
 
-1. Start a recording in Muesli.
-2. Type `/call-board`. In Codex, type `$call-board`.
-3. To give the board background, add it to the command: `/call-board supplier renewal, I need the price locked`.
-4. When you have asked a question, click it. On a text board, use its number.
+```
+start recording in Muesli ─▶ open the board ─▶ talk ─▶ mark questions as you ask them
+                             /call-board               the rest updates itself
+```
+
+New speech reaches the board about every 20 seconds. Add background when you open it, and the questions get better: who is on the call, what you want from it, and how names are spelled.
+
+### Claude Code
+
+```
+/call-board supplier renewal, I need the price locked
+```
+
+A pane opens beside the chat. Click a question once you have asked it, and click it again to undo. If you can't see the pane, widen the window and run `/call-board` again.
+
+### omp
+
+The board sits above the editor. Questions are numbered.
+
+| Type | To |
+|---|---|
+| `/call-board supplier renewal` | open the board, with background |
+| `/call-board asked 2` | mark question 2 asked, or undo it |
+| `/call-board all` | print the whole board in the chat |
+| `/call-board hide` | take it off screen while it keeps updating. `/call-board` brings it back |
+
+Updates use the model set as `@smol`. If that model fails, the chat's own model is used.
+
+### Codex
+
+```
+$call-board supplier renewal, I need the price locked
+```
+
+- **App:** the board opens in the side panel. Click a question to mark it asked. Keep the panel open, because updates stop when it is off screen.
+- **CLI:** there is no side panel, so Codex opens the [terminal board](#any-terminal) in a tmux or cmux split, or gives you the command to run in a second window.
+
+### Antigravity
+
+```
+/call-board supplier renewal, I need the price locked
+```
+
+- **App:** the board opens in the side pane. You can also pick **Call board** from the pane's **+** menu. Click a question to mark it asked, and keep the pane open. Each update takes about 30 seconds.
+- **CLI:** the same [terminal board](#any-terminal) as Codex.
+
+### Any terminal
+
+This works with any agent, or with none. It needs one of `claude`, `codex`, `agy` or `omp` installed and signed in to do the updates.
+
+```sh
+node <checkout>/plugins/call-board/bin/call-board.mjs --model-cli claude --context 'supplier renewal'
+```
+
+Type a question's number and press Enter to mark it asked. Type `q` and press Enter to quit. `--help` lists the other options.
+
+### Change the board by asking
+
+In any harness, tell your agent what to change:
+
+- "Add to the agenda: delivery dates, then packaging."
+- "Make the price question high priority."
+- "They answered the crates one: they pay."
+- "Her name is spelled Maren."
+
+## If something looks wrong
+
+| You see | Do this |
+|---|---|
+| `No meeting is recording in Muesli right now.` | Start the recording, then open the board again. |
+| `The current meeting is private in Muesli` | Nothing. Private meetings are always refused. |
+| `paused, meeting is private` | The meeting was marked private during the call. The board stays hidden while it is private. |
+| `retrying (...)` | The last update failed, and the reason is in the brackets. The board tries again by itself. |
+| `live, updated by another session` | Nothing. Another session has the same board open and is updating it. |
+| `/call-board` is not found | Start a new session. Plugins load when a session starts. |
 
 ## Privacy
 
